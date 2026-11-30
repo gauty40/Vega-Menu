@@ -1,0 +1,7 @@
+{
+    "name": "Vega Menu",
+    "author": "Gauty",
+    "version": "1.1.1",
+    "type": "ui",
+    "description": "Vega is a custom menu mod, it is centered around Zombies but also works in mp. This mod includes the ability to fully customize the pregame menus by moving the menu elements around, enabling/disabling, restyling and resizing them; theres an enhancement tab that is currently in beta that adds the following features: zombie counter, drop points, gambling machine and bo2 inspired bank and weapon locker. you can also edit the layout of huds in game (beta) and the ingame pause menus. There is also a \"presets function\" to support other addon mods that can include custom backgrounds and more in depth redesigns."
+}
