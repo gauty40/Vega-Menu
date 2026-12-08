@@ -6,7 +6,7 @@
 
 autoexec storage_init()
 {
-    level.vs_notice_texts = [ "BANK: Not enough stored Essence", "BANK: Withdrew 1000 Essence", "BANK: Full", "BANK: You need 1000 Essence", "BANK: Deposited 1000 Essence", "LOCKER: Retrieve the stored weapon first", "LOCKER: Keep another primary weapon before storing", "LOCKER: Special and melee weapons cannot be stored", "LOCKER: Weapon stored for a later match", "LOCKER: Empty", "LOCKER: Invalid saved weapon; nothing changed", "LOCKER: Weapon unavailable on this map", "LOCKER: You already carry this weapon", "LOCKER: Hold a primary weapon to replace", "LOCKER: Retrieval cancelled; weapon remains stored", "LOCKER: Could not give weapon; still stored", "LOCKER: Weapon retrieved", "BANK: Deposited 5000 Essence", "BANK: You need 5000 Essence" ];
+    level.vs_notice_texts = [ "BANK: Not enough stored Essence", "BANK: Withdrew 1000 Essence", "BANK: Full", "BANK: You need 1000 Essence", "BANK: Deposited 1000 Essence", "LOCKER: Retrieve the stored weapon first", "LOCKER: Keep another primary weapon before storing", "LOCKER: Special and melee weapons cannot be stored", "LOCKER: Weapon stored for a later match", "LOCKER: Empty", "LOCKER: Invalid saved weapon; nothing changed", "LOCKER: Weapon unavailable on this map", "LOCKER: You already carry this weapon", "LOCKER: Hold a primary weapon to replace", "LOCKER: Retrieval cancelled; weapon remains stored", "LOCKER: Could not give weapon; still stored", "LOCKER: Weapon retrieved" ];
     level thread storage_run();
 }
 function storage_run()
@@ -120,10 +120,10 @@ function storage_player()
     if ( !isdefined( self.vs_saved ) || !isstring( self.vs_saved ) ) self.vs_saved = "";
     while ( true )
     {
-        wait 0.1;
-        held = self usebuttonpressed();
-        self.vs_pressed = held && !istrue( self.vs_was_use );
-        self.vs_was_use = held;
+        wait 0.05;
+        self.vs_use_now = self usebuttonpressed();
+        self.vs_pressed = self.vs_use_now && !istrue( self.vs_was_use );
+        self.vs_was_use = self.vs_use_now;
         self.vs_station = -1;
         if ( isalive( self ) && !istrue( self.inlaststand ) )
         {
@@ -131,34 +131,12 @@ function storage_player()
             if ( istrue( level.ve_locker ) && isdefined( level.vs_stations[1] ) && distance(self.origin, level.vs_stations[1].origin) < 100 ) self.vs_station = 1;
         }
 
-        if ( self.vs_station == 0 && !istrue( self.slot_open ) )
+        if ( self.vs_station == 0 && self.vs_pressed )
         {
-            if ( held && self adsbuttonpressed() )
-            {
-                if ( self.vs_pressed ) self storage_bank( 1, 1000 );
-                self.vs_hold = -1;
-            }
-            else if ( held )
-            {
-                if ( self.vs_pressed ) { self.vs_hold = 0; self.vs_held_dep = 0; }
-                if ( ( self.vs_hold ?? -1 ) >= 0 )
-                {
-                    self.vs_hold++;
-                    if ( self.vs_hold >= 8 && ( self.vs_hold - 8 ) % 5 == 0 )
-                    {
-                        self storage_bank( 0, 5000 );
-                        self.vs_held_dep = 1;
-                    }
-                }
-            }
-            else
-            {
-                if ( ( self.vs_hold ?? -1 ) >= 0 && !istrue( self.vs_held_dep ) ) self storage_bank( 0, 1000 );
-                self.vs_hold = -1;
-            }
+            if ( self adsbuttonpressed() ) self storage_bank( 1, 1000 );
+            else self storage_bank( 0, 1000 );
         }
-        else self.vs_hold = -1;
-        if ( self.vs_station == 1 && self.vs_pressed && gettime() >= (self.vs_next ?? 0) && !istrue(self.slot_open) )
+        if ( self.vs_station == 1 && self.vs_pressed && gettime() >= (self.vs_next ?? 0) )
         {
             self.vs_next = gettime() + 1000;
             self storage_locker();
