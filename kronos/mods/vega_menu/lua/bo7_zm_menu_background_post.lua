@@ -2741,7 +2741,7 @@ local function restyle(menu, controller)
         local rowX = 440
         local function nextCtl(text) local b = ctl(text, rowX, 42); rowX = rowX + b.w + 6; return b end
 
-        box(toolbar, 430, 0, 1030, 188, 0x05060a, 0.72)
+        box(toolbar, 430, 0, 1180, 188, 0x05060a, 0.72)
         label(toolbar, "DRAG A BOX TO MOVE IT  -  CORNER / RIGHT / BOTTOM TABS TO RESIZE  -  ON/OFF SHOWS OR HIDES IT", 440, 4, 1040, 18, 14, COLORS.textOn)
         label(toolbar, "DRAG A MODE BUTTON INTO OR OUT OF GAME MODES", 440, 20, 1040, 18, 14, COLORS.textOn)
         local alignNow = S.storeGet("zmalign") or "left"
@@ -2755,7 +2755,8 @@ local function restyle(menu, controller)
             return true
         end)
         local done = ctl("DONE  [ESC / B]", 0, 0)
-        S.placeDone = function() place(done.element, 1460 - done.w - 8, S.toolbarLow and 8 or (188 - done.h - 8), done.w, done.h) end
+        S.doneMinX = nil
+        S.placeDone = function() place(done.element, math.max(1460 - done.w - 8, S.doneMinX or 0), S.toolbarLow and 8 or (188 - done.h - 8), done.w, done.h) end
         S.placeDone()
         call(done.element, "registerEventHandler", "button_action", function() toggleEdit(); return true end)
         local grid = nextCtl(S.snap and "GRID ON" or "GRID OFF")
@@ -2993,6 +2994,8 @@ local function restyle(menu, controller)
             call(sR.element, "registerEventHandler", "button_action", function() return stepStyle(1) end)
 
             local resetAll = ctl("RESET ALL", sR.x + sR.w + 18, 154)
+            S.doneMinX = resetAll.x + resetAll.w + 18
+            if S.placeDone then S.placeDone() end
             call(resetAll.element, "registerEventHandler", "button_action", function()
                 storeSet("zmbst", "")
                 S.elStyleMap = nil
