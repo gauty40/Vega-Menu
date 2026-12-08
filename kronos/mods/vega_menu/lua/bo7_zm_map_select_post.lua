@@ -131,6 +131,13 @@ local function styleButton(button)
     for _, id in ipairs({"TileButtonBase", "TileButtonBorder", "DisabledFocus", "lockedmessage", "lockedmessageicon"}) do
         call(get(button, id), "SetAlpha", 0)
     end
+    if call(label, "getParent") == button then
+        local child, count = call(button, "getFirstChild"), 0
+        while child and count < 40 do
+            if child ~= label and child ~= get(button, "vegaBO1Highlight") then call(child, "SetAlpha", 0) end
+            child = call(child, "getNextSibling"); count = count + 1
+        end
+    end
     call(label, "SetAnchorsAndPosition", 0, 0, 0, 0, 24, -12, 0, 0)
     call(label, "SetFontSize", 30 * (rawget(_G, "_PT") or 1))
     call(label, "SetMinFontSize", 20 * (rawget(_G, "_PT") or 1))
@@ -164,7 +171,7 @@ local function styleButton(button)
 end
 local function walk(node, depth)
     if not node or depth > 7 then return end
-    if isName(get(node, "id"), "ZMMenuButton") or isName(get(node, "id"), "MapSelectionButton") or (get(node, "Label") and get(node, "TileButtonBase")) then styleButton(node); return end
+    if isName(get(node, "id"), "ZMMenuButton") or isName(get(node, "id"), "MapSelectionButton") or (depth > 0 and get(node, "Label")) then styleButton(node); return end
     local child = call(node, "getFirstChild")
     local count = 0
     while child and count < 100 do walk(child, depth+1); child = call(child, "getNextSibling"); count = count+1 end

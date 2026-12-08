@@ -145,7 +145,7 @@ local COLORS = {
     fill = 0x101118, frame = 0x5a5d66, frameFocus = 0xa47bff,
     buttonFrame = 0x383b41, buttonAccent = 0x4a4d55,
     glow = 0x6a2cff, bar = 0xa47bff, text = 0xd9dae0, textOn = 0xffffff,
-    seq = { 166, 188, 197, 198, 140, 224, 233, 229, 168, 5, 199, 203, 212, 203, 20, 50, 224 },
+    seq = { 166, 188, 197, 198, 140, 224, 233, 229, 168, 5, 199, 203, 213, 203, 20, 50, 224 },
 }
 local function glyphs(...)
     local out = {}
@@ -296,6 +296,10 @@ local function storeSet(key, value)
     return writeDvar(STORE_DVAR, table.concat(out, ";") .. ";")
 end
 S.storeSet = storeSet
+function S.fmAllowed()
+    local mask = tonumber((";" .. readDvar(STORE_DVAR)):match(";vegaenh=(%d+);"))
+    return mask ~= nil and math.floor(mask / 1024) % 2 == 1
+end
 local function pos() S.pos = S.pos or parsePos(storeGet(POS_KEY)); return S.pos end
 writeDvar = function(name, value)
     if readDvar(name) == value then return true end
@@ -320,6 +324,17 @@ writeDvar = function(name, value)
         end
     end
     return false
+end
+function S.wideExtra()
+    local getRoot = get(rawget(_G, "Engine"), "GetLuiRoot")
+    local ok, rw, rh = pcall(function() local r = getRoot(); return r:getWidth(), r:getHeight() end)
+    if not ok or not tonumber(rw) or not tonumber(rh) or tonumber(rh) <= 0 then return 0 end
+    return math.max(0, math.floor((tonumber(rw) * 1080 / tonumber(rh) - 1920) / 2))
+end
+function S.coverScreen(e)
+    local x = S.wideExtra()
+    local y = math.floor(((1920 + 2 * x) * 9 / 16 - 1080) / 2)
+    call(e, "SetAnchorsAndPosition", 0, 1, 0, 1, -x, 1920 + x, -y, 1080 + y)
 end
 local function newEl(kind)
     local f = get(get(rawget(_G, "LUI"), kind), "new")
@@ -838,11 +853,7 @@ do
         if not painted then
 
             local key = e.styleId or "native_hud"
-            for _, part in ipairs(e.parts[key] or {}) do
-                pcall(call, part, "SetAlpha", 0)
-                pcall(call, part, "close")
-            end
-            e.parts[key] = nil
+            for _, part in ipairs(e.parts[key] or {}) do pcall(call, part, "SetAlpha", 0); pcall(function() part._vegaHudValues = nil end) end
             ok = pcall(BUTTON_STYLES.vega.paint, e, s)
         end
         return ok
@@ -1586,11 +1597,14 @@ local function addMutationToggle(menu, controller)
         show()
         return true
     end)
-    local ready, above = get(menu, "ReadyButton"), nil
+    local ready, above, aboveTop = get(menu, "ReadyButton"), nil, nil
     local child = call(menu, "getFirstChild")
     while child ~= nil do
         local okR, _, top = pcall(function() return child:getLocalRect() end)
-        if okR and type(top) == "number" and math.abs(top - 262) < 4 and child ~= b and child ~= openB then above = child end
+        if okR and type(top) == "number" and top > 150 and top < 330 and (aboveTop == nil or top > aboveTop)
+            and child ~= b and child ~= openB and child ~= ready and get(child, "Label") ~= nil then
+            above, aboveTop = child, top
+        end
         child = call(child, "getNextSibling")
     end
     above = above or get(menu, "editloadout")
@@ -1829,7 +1843,7 @@ S.setMode = function(mode)
     if S.mode ~= mode then
         S.token = S.token + 1
         if mode ~= nil and mode ~= "zm" and mode ~= "mp" and S.stopVideo then S.stopVideo() end
-        S.flyoutBack, S.backSwallow, S.cratesBack = nil, nil, nil
+        S.flyoutBack, S.backSwallow, S.cratesBack, S.editBack = nil, nil, nil, nil
         S.pos, S.btnSaved, S.bgSaved = nil, nil, nil
         S.pending, S.pendingRebuilds = nil, nil
     end
@@ -1991,12 +2005,13 @@ local function hookLeaveMenu()
     if S.leaveHooked == original then return true end
     local wrapper = function(c, ...)
         if S.nativeEndgame() then return original(c, ...) end
-        if S.enabled and (S.flyoutBack or S.backSwallow or S.cratesBack) then
+        if S.enabled and (S.flyoutBack or S.backSwallow or S.cratesBack or S.editBack) then
             local okTop, top = pcall(function()
                 local stack = Engine.GetLuiRoot().flowManager.menuInfoStack
                 return stack[#stack] and stack[#stack].name
             end)
             if okTop and top ~= nil and isName(top, "ZMMainMenu") then
+                if S.editBack then S.editBack(); return end
                 if S.cratesBack and S.cratesBack() then return end
                 if S.flyoutBack or S.backSwallow then
                     if S.flyoutBack then S.flyoutBack() end
@@ -2120,7 +2135,7 @@ local function restyle(menu, controller)
         end
         if gums then call(gums, "SetAlpha", (cur == 0 and P.gums.on) and 1 or 0) end
         if fmEl then
-            local showFm = cur == 0 and P.radio.on
+            local showFm = cur == 0 and P.radio.on and S.fmAllowed()
             if showFm and S.fmRepaint then pcall(S.fmRepaint, true) end
             call(fmEl, "SetAlpha", showFm and 1 or 0)
             call(fmEl, "SetHandleMouse", showFm)
@@ -2293,6 +2308,7 @@ local function restyle(menu, controller)
         pcall(mods.open, menu, controller)
     end
     local function press(index)
+        S.returnFocus = focused
         focused = nil
         if type(index) == "function" then index() elseif index == 0 then
             if current() ~= 0 then
@@ -2539,6 +2555,7 @@ local function restyle(menu, controller)
             call(dragLayer, "closeTree")
             call(dragLayer, "RemoveFromParent")
             editor, groupBoxes, dragLayer, S.editing = nil, {}, nil, false
+            S.editBack = nil
             S.toolbarAvoid = nil
             S.styleTarget = nil
             closeFlyouts()
@@ -2558,6 +2575,7 @@ local function restyle(menu, controller)
         editor = newEl("UIElement")
         place(editor, 0, 0, 1920, 1080)
         call(column, "addElement", editor)
+        S.editBack = function() if S.editing then toggleEdit() end end
         box(editor, 0, 0, 1920, 1080, 0x000000, 0.3)
         if S.snap then
             local G = LAYOUT.grid
@@ -2736,7 +2754,7 @@ local function restyle(menu, controller)
             toggleEdit()
             return true
         end)
-        local done = ctl("DONE", 0, 0)
+        local done = ctl("DONE  [ESC / B]", 0, 0)
         S.placeDone = function() place(done.element, 1460 - done.w - 8, S.toolbarLow and 8 or (188 - done.h - 8), done.w, done.h) end
         S.placeDone()
         call(done.element, "registerEventHandler", "button_action", function() toggleEdit(); return true end)
@@ -2784,6 +2802,7 @@ local function restyle(menu, controller)
             toggleEdit();toggleEdit()
             return true
         end)
+        call(done.element, "setPriority", 50)
         local function leavePreset(keepBackground)
             local presets = rawget(_G, "VegaPresets")
             if not presets or presets.current() == "custom" then return false end
@@ -2924,11 +2943,11 @@ local function restyle(menu, controller)
             local function styleLabel(id) return id and tostring(BUTTON_STYLES[id] and BUTTON_STYLES[id].label or id):upper() or "GLOBAL" end
             local longest, styleLongest = "ELEMENT: PARTY SETTINGS", "STYLE: GLOBAL"
             for _, e in ipairs(targets()) do
-                local t = "ELEMENT: " .. keyOf(e)
+                local t = ("ELEMENT: " .. keyOf(e)):sub(1, 30)
                 if #t > #longest then longest = t end
             end
             for _, id in ipairs(elementStyleIds()) do
-                local t = "STYLE: " .. styleLabel(id)
+                local t = ("STYLE: " .. styleLabel(id)):sub(1, 28)
                 if #t > #styleLongest then styleLongest = t end
             end
             label(toolbar, "PER BUTTON THEME", 440, 134, 400, 18, 15, COLORS.textOn)
@@ -2940,8 +2959,8 @@ local function restyle(menu, controller)
                 S.styleTargetIdx = math.max(1, math.min(#list, S.styleTargetIdx or 1))
                 local e = list[S.styleTargetIdx]
                 S.styleTarget = e
-                call(elBtn.text, "setText", "ELEMENT: " .. (e and keyOf(e) or "NONE"))
-                call(stBtn.text, "setText", "STYLE: " .. styleLabel(S.elementStyleOf(e)))
+                call(elBtn.text, "setText", ("ELEMENT: " .. (e and keyOf(e) or "NONE")):sub(1, 30))
+                call(stBtn.text, "setText", ("STYLE: " .. styleLabel(S.elementStyleOf(e))):sub(1, 28))
                 paint()
             end
             local function stepElement(d)
@@ -3148,7 +3167,13 @@ local function restyle(menu, controller)
         for _, w in ipairs(S.weaponActions(menu, controller)) do
             local id = w[2]
             weaponsSub[#weaponsSub + 1] = { name = w[1], action = function()
+                local back
+                for _, f in ipairs(flyouts) do if f.open then back = f end end
                 closeFlyouts()
+                S.weaponsReturn = (back and menu.vegaMode == "zm") and { away = false, tries = 0, reopen = function()
+                    openTab(0)
+                    later(350, function() setFlyout(back, true) end, column)
+                end } or nil
                 if weaponsTab and current() ~= weaponsTab then
                     openTab(weaponsTab)
                     later(450, function() weaponButton(menu, controller, id) end, column)
@@ -3180,13 +3205,13 @@ local function restyle(menu, controller)
         if menu.vegaMode == "zm" then items[#items + 1] = { name = "MODS", action = openMods, seg = "extras" } end
         if menu.vegaMode == "zm" then items[#items + 1] = { name = "ENHANCEMENTS", action = openEnhancements, seg = "extras" } end
         items[#items + 1] = { name = "EDIT LAYOUT", action = function() toggleEdit() end, seg = "extras" }
-        if menu.vegaMode == "zm" and not S.guideChecked then
-            S.guideChecked = true
+        if menu.vegaMode == "zm" and not rawget(_G, "VegaGuideShownThisSession") then
+            rawset(_G, "VegaGuideShownThisSession", true)
             local guideTries = 0
             local function guideCheck()
                 guideTries = guideTries + 1
-                if (";" .. readDvar("kronos_bo6_var")):find(";vguide=1;", 1, true) then return end
-                if guideTries < 16 then later(500, guideCheck, column); return end
+                if S.editing then return end
+                if guideTries < 2 then later(500, guideCheck, column); return end
                 local enh = rawget(_G, "VegaEnhancements")
                 if enh and type(enh.firstRunGuide) == "function" and not S.editing then pcall(enh.firstRunGuide, menu, controller) end
             end
@@ -3283,9 +3308,9 @@ local function restyle(menu, controller)
             if timer then timer.onComplete = frontSafe(build) end
             return
         end
-        tagEl = label(column, glyphs(COLORS.seq, S.fx), 1606, 1064, 300, 16, 13, COLORS.text)
+        tagEl = label(column, glyphs(COLORS.seq, S.fx), 1606 + S.wideExtra(), 1064, 300, 16, 13, COLORS.text)
         call(tagEl, "SetAlignment", 2)
-        creditEl = label(column, "", 1406, 1030, 500, 16, 13, COLORS.text)
+        creditEl = label(column, "", 1406 + S.wideExtra(), 1030, 500, 16, 13, COLORS.text)
         call(creditEl, "SetAlignment", 2)
         for i = 1, count do
             local tabText = string.upper(tabName(tabs, i))
@@ -3364,6 +3389,39 @@ local function restyle(menu, controller)
                 end
             end
             if weaponGrid then hideNative(weaponGrid) end
+            local wr = S.weaponsReturn
+            if wr then
+                local okTop, top = pcall(function()
+                    local stack = Engine.GetLuiRoot().flowManager.menuInfoStack
+                    return stack[#stack] and stack[#stack].name
+                end)
+                local onMain = okTop and top ~= nil and isName(top, "ZMMainMenu")
+                wr.tries = wr.tries + 1
+                if not onMain then wr.away = true
+                elseif wr.away then S.weaponsReturn = nil; pcall(wr.reopen)
+                elseif wr.tries > 40 then S.weaponsReturn = nil end
+            end
+            local okStack, topName = pcall(function()
+                local stack = Engine.GetLuiRoot().flowManager.menuInfoStack
+                return stack[#stack] and stack[#stack].name
+            end)
+            if okStack and topName ~= nil then
+                local okNow, now = pcall(Engine.GetMilliseconds)
+                now = okNow and tonumber(now) or 0
+                if not isName(topName, "ZMMainMenu") then S.menuAway = S.menuAway or now
+                elseif S.menuAway then
+                    local wasAway = now - S.menuAway >= 500
+                    S.menuAway = nil
+                    if wasAway and not wr then
+                        later(300, function()
+                            if S.editing or focused ~= nil or current() ~= 0 or get(rawget(_G, "VegaEnhancements"), "panel") or get(rawget(_G, "VegaModsMenu"), "panel") then return end
+                            local target = S.returnFocus
+                            if not (target and alive(target.element)) then target = buttons[1] end
+                            if target and alive(target.element) then focusOn(target.element, nil, controller) end
+                        end, column)
+                    end
+                end
+            end
             if ticks % 5 == 0 then stylePanels(partyEl, "namergb"); stylePanels(gums, "gumrgb") end
             if ticks % 2 == 0 then pcall(S.styleChallenges, challengesEl) end
             paint(true)
@@ -3398,7 +3456,7 @@ do
             local ok, parent = pcall(function() return tagText:getParent() end)
             if root ~= tagRoot or not ok or parent ~= root then
                 tagRoot = root
-                tagText = label(root, glyphs(COLORS.seq, S.fx), 1606, 1064, 300, 16, 13, COLORS.text)
+                tagText = label(root, glyphs(COLORS.seq, S.fx), 1606 + 2 * S.wideExtra(), 1064, 300, 16, 13, COLORS.text)
                 call(tagText, "SetAlignment", 2)
             end
             call(tagText, "SetAlpha", 0.7)
@@ -3499,7 +3557,7 @@ local function setBackground(name, book)
             local ok, view = pcall(build, "cinematic", {controllerIndex = 0})
             if ok and view then
                 call(view, "SetHandleMouse", false)
-                call(view, "SetAnchorsAndPosition", 0, 1, 0, 1, 0, 1920, 0, 1080)
+                S.coverScreen(view)
                 call(view, "addElementBefore", image)
                 call(view, "SetAlpha", 1)
                 S.videoView = view
@@ -3530,7 +3588,7 @@ local function setBackground(name, book)
         S.video = video
         S.videoView, S.videoName = video, name
         call(video, "SetHandleMouse", false)
-        call(video, "SetAnchorsAndPosition", 0, 1, 0, 1, 0, 1920, 0, 1080)
+        S.coverScreen(video)
         call(video, "addElementBefore", image)
         call(video, "SetAlpha", 1)
         local engine = rawget(_G, "Engine")
@@ -3772,9 +3830,10 @@ local FM_TRACKS = {
 local FM = { id = nil, idx = nil, untilT = 0, failed = false }
 local function fmState()
     local play, shuffle, loop, idx = (storeGet("zmfm") or ""):match("^(%d)(%d)(%d),(%d+)$")
-    return play == "1" or play == "2", shuffle == "1", loop == "1", math.max(1, math.min(#FM_TRACKS, tonumber(idx) or 1))
+    return FM.userPlay == true, shuffle == "1", loop == "1", math.max(1, math.min(#FM_TRACKS, tonumber(idx) or 1))
 end
 local function fmSave(play, shuffle, loop, idx)
+    FM.userPlay = play == true
     storeSet("zmfm", (play and "1" or "0") .. (shuffle and "1" or "0") .. (loop and "1" or "0") .. "," .. idx)
 end
 local function engineFn(name, hex)
@@ -3833,7 +3892,8 @@ local function fmNext(idx, shuffle, loop)
 end
 local function fmTick()
     local play, shuffle, loop, idx = fmState()
-    if not S.enabled or not play or not inFrontend() or gameLoading() then fmHalt(); return false end
+    if not S.enabled or not S.fmAllowed() or not inFrontend() or gameLoading() then FM.userPlay = false; fmHalt(); return false end
+    if not play then fmHalt(); return false end
     if FM.id and FM.checkAt and fmNow() >= FM.checkAt then
         FM.checkAt = nil
         local playing = engineFn("IsSoundPlaying", "0")
@@ -4036,7 +4096,7 @@ local function decorate(menu, below, name)
     local image = new()
     image.id = "BO7ZMMenuBackground"
     call(image, "SetHandleMouse", false)
-    call(image, "SetAnchorsAndPosition", 0, 1, 0, 1, 0, 1920, 0, 1080)
+    S.coverScreen(image)
     below = below or get(menu, "topdarkener") or get(menu, "screensavermask") or get(menu, "MainMenuTabs")
     if below then call(image, "addElementBefore", below) else call(menu, "addElement", image) end
     S.bgImage = image

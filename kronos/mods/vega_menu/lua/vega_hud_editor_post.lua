@@ -891,6 +891,11 @@ end
 local function make(kind) local f = get(get(rawget(_G, "LUI"), kind), "new"); return f and f() or nil end
 local function screenWidth()
     local engine = rawget(_G, "Engine")
+    local getRoot = get(engine, "GetLuiRoot")
+    if type(getRoot) == "function" then
+        local okR, rw, rh = pcall(function() local r = getRoot(); return r:getWidth(), r:getHeight() end)
+        if okR and tonumber(rw) and tonumber(rh) and tonumber(rh) > 0 then return math.floor(tonumber(rw) * 1080 / tonumber(rh) + 0.5) end
+    end
     local ratio, getAspect = nil, get(engine, "GetAspectRatio")
     if type(getAspect) == "function" then
         local ok, value = pcall(getAspect)

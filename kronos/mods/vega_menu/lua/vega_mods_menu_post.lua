@@ -34,6 +34,11 @@ end
 local function make(kind) return get(get(rawget(_G, "LUI"), kind), "new")() end
 local function screenWidth()
     local engine = rawget(_G, "Engine")
+    local getRoot = get(engine, "GetLuiRoot")
+    if type(getRoot) == "function" then
+        local okR, rw, rh = pcall(function() local r = getRoot(); return r:getWidth(), r:getHeight() end)
+        if okR and tonumber(rw) and tonumber(rh) and tonumber(rh) > 0 then return math.floor(tonumber(rw) * 1080 / tonumber(rh) + 0.5) end
+    end
     local ratio, getAspect = nil, get(engine, "GetAspectRatio")
     if type(getAspect) == "function" then
         local ok, value = pcall(getAspect)
@@ -305,7 +310,13 @@ open = function(parent, controller)
     if not S.hidden then S.hidden = hideMenuUI(parent) end
     local sw = screenWidth()
     local backdrop = make("UIElement")
-    position(backdrop, 0, 0, sw, 1080)
+    local okG, left = pcall(function() return parent:getCurrentGlobalRect() end)
+    left = okG and tonumber(left)
+    local okW, pw = pcall(function() return parent:getWidth() end)
+    pw = okW and tonumber(pw)
+    local shift = (left and left > 0 and left <= sw / 2) and -math.floor(left)
+        or ((pw and sw > 1920 and math.abs(pw - 1920) < 4) and -math.floor((sw - 1920) / 2) or 0)
+    position(backdrop, shift, 0, sw, 1080)
     call(backdrop, "SetPriority", 1000)
     rect(backdrop, 0, 0, sw, 1080, 0x000000, 0.35)
     rect(backdrop, 0, 0, sw, 80, 0x15171b, 0.85)

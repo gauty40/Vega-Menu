@@ -55,6 +55,11 @@ end
 local function make(kind) return get(get(rawget(_G, "LUI"), kind), "new")() end
 local function screenWidth()
     local engine = rawget(_G, "Engine")
+    local getRoot = get(engine, "GetLuiRoot")
+    if type(getRoot) == "function" then
+        local okR, rw, rh = pcall(function() local r = getRoot(); return r:getWidth(), r:getHeight() end)
+        if okR and tonumber(rw) and tonumber(rh) and tonumber(rh) > 0 then return math.floor(tonumber(rw) * 1080 / tonumber(rh) + 0.5) end
+    end
     local ratio, getAspect = nil, get(engine, "GetAspectRatio")
     if type(getAspect) == "function" then
         local ok, value = pcall(getAspect)
@@ -407,6 +412,17 @@ local function clipboardText()
     return ok and type(v) == "string" and v ~= "" and v or nil
 end
 
+local function takeFocus(target, controller)
+    local swap = get(get(rawget(_G, "LUI"), "FocusManager"), "SwapFocusedElement")
+    local codegate = get(rawget(_G, "Game"), "getcodegate")
+    local refactor = false
+    if type(codegate) == "function" then local ok, v = pcall(codegate, "focus_refactor"); refactor = ok and v end
+    if refactor and type(swap) == "function" then
+        pcall(swap, target, { controller = controller, focusType = get(rawget(_G, "FocusType"), "Gamepad") })
+    else
+        call(target, "processEvent", { name = "gain_focus", controller = controller })
+    end
+end
 local function gridMove(pos, cur, dir, lastCol)
     local c = pos[cur]
     local best, bestScore
@@ -428,10 +444,19 @@ local function gridMove(pos, cur, dir, lastCol)
     end
     return best or cur
 end
+local function frameShift(parent, sw)
+    local okG, left = pcall(function() return parent:getCurrentGlobalRect() end)
+    left = okG and tonumber(left)
+    if left and left > 0 and left <= sw / 2 then return -math.floor(left) end
+    local ok, pw = pcall(function() return parent:getWidth() end)
+    pw = ok and tonumber(pw)
+    if pw and sw > 1920 and math.abs(pw - 1920) < 4 then return -math.floor((sw - 1920) / 2) end
+    return 0
+end
 local function pageShell(parent)
     local sw = screenWidth()
     local backdrop = make("UIElement")
-    position(backdrop, 0, 0, sw, 1080)
+    position(backdrop, frameShift(parent, sw), 0, sw, 1080)
     call(backdrop, "SetPriority", 1100)
 
     rect(backdrop, 0, 0, sw, 1080, 0x000000, 0.35)
@@ -661,7 +686,7 @@ function S.openMutations(parent, controller, standalone)
 end
 
 local GUIDE = {
-    { "WELCOME", "The Vega mod restyles the in-game menus and adds an in-game HUD editor, quality of life features, in-game enhancements and Custom Mutations.\n\nPick a topic on the left to learn more about it. This guide is shown once on your first startup and can then be opened any time from the GUIDE button in the Enhancements menu." },
+    { "WELCOME", "The Vega mod restyles the in-game menus and adds an in-game HUD editor, quality of life features, in-game enhancements and Custom Mutations.\n\nPick a topic on the left to learn more about it. This guide is shown the first time you open the Zombies menu each time you start the game, and can be opened any time from the GUIDE button in the Enhancements menu." },
     { "EDIT LAYOUT", "Choose the EDIT LAYOUT button in the Zombies menu to enter the layout editor. The editor allows you to move, resize and hide menu widgets and buttons.\n\nThe black toolbar allows you to change the current background, button themes and more! You can also edit the theme of each individual button. Press the DONE button to save your changes; your layout sticks between launches." },
     { "BACKGROUNDS", "You can change between the default included backgrounds or add your own.\n\nTo add your own:\n1. Put an image in \"vega_menu\\backgrounds\", or for a video put the video into a folder inside it, e.g. \"vega_menu\\backgrounds\\yourfolderhere\". Videos require ffmpeg to be installed and can cause some frame drops. The video takes its fps from the folder name, i.e. \"background_30\" will run at 30fps.\n2. Launch Refresh Backgrounds.bat in the vega_menu folder to add your images/videos to the backgrounds list.\n3. Restart the game and the new options will appear in the layout editor.\n\nDisclaimer: video backgrounds are experimental and may cause issues, use at your own risk." },
     { "BUTTON STYLES", "Change the STYLE option in the layout editor to change the theme of all buttons. THEMED PANELS makes Vega specific pages use the themes as well (such as this page)." },
@@ -704,8 +729,13 @@ function S.openGuide(parent, controller, onClose)
         call(parent, "processEvent", { name = "gain_focus", controller = controller })
     end
     backArrow(panel, controller, close)
+    local painted
     local function paint()
-        for i in ipairs(GUIDE) do paintSkin(skins[i], selected == i, false, labels[i]) end
+        if painted == selected then return end
+        for i in ipairs(GUIDE) do
+            if painted == nil or i == painted or i == selected then paintSkin(skins[i], selected == i, false, labels[i]) end
+        end
+        painted = selected
         call(detailName, "setText", GUIDE[selected][1])
         call(detailDesc, "setText", GUIDE[selected][2])
     end
@@ -736,16 +766,16 @@ function S.openGuide(parent, controller, onClose)
         if event.button == "secondary" then close(); return true end
         if event.button ~= "up" and event.button ~= "down" then return end
         selected = (selected - 1 + (event.button == "down" and 1 or -1)) % #GUIDE + 1
-        call(buttons[selected], "processEvent", { name = "gain_focus", controller = controller })
+        takeFocus(buttons[selected], controller)
         paint()
         return true
     end)
     call(parent, "addElement", backdrop)
-    call(buttons[1], "processEvent", { name = "gain_focus", controller = controller })
+    takeFocus(buttons[1], controller)
     paint()
 end
 function S.firstRunGuide(parent, controller)
-    if guideSeen() or S.panel then return end
+    if S.panel then return end
     S.openGuide(parent, controller)
 end
 
@@ -1113,7 +1143,11 @@ function S.open(parent, controller)
     backArrow(panel, controller, close)
     local toggleTheme = themeToggle(panel, function() S.open(parent, controller) end)
     local function openGuide() S.openGuide(parent, controller, function() S.open(parent, controller) end) end
-    if type(vegaButton) == "function" then pcall(vegaButton, panel, "GUIDE", 1640, 104, 180, 40, openGuide) end
+    local guideButton
+    if type(vegaButton) == "function" then
+        local okG, built = pcall(vegaButton, panel, "GUIDE", 1640, 104, 180, 40, openGuide)
+        if okG and type(built) == "table" then guideButton = built end
+    end
     local function paint()
         local mask = loadMask()
         for i, option in ipairs(OPTIONS) do
@@ -1126,9 +1160,14 @@ function S.open(parent, controller)
         end
 
         bar.paint(selected == share)
+        if guideButton then call(guideButton.text, "SetRGB", selected == share + 1 and SKIN.frameFocus or 0xffffff) end
         bar.show(S.shareParts(shownCode()))
         local option = OPTIONS[selected]
-        if selected == share then
+        if guideButton and selected == share + 1 then
+            call(detailName, "setText", "VEGA GUIDE")
+            call(detailState, "setText", "")
+            call(detailDesc, "setText", "Open the Vega Guide, which explains every Vega feature.")
+        elseif selected == share then
             call(detailName, "setText", "SHARE SETTINGS")
             call(detailState, "setText", "")
             call(detailDesc, "setText", "Your Vega settings code (menu, HUD layout, button style, backgrounds and enhancements; not other mods' settings or mutations, which have their own code). Copy it with Ctrl+A, Ctrl+C to share. To use a friend's code, paste it with Ctrl+V and press Enter. Reopen the menus (or luireload) to see every change.")
@@ -1230,6 +1269,11 @@ function S.open(parent, controller)
     buttons[share] = bar.button
     pos[share] = { row = ENH_ROWS }
     call(bar.button, "registerEventHandler", "button_over", function() selected = share; paint() end)
+    if guideButton then
+        buttons[share + 1] = guideButton.element
+        pos[share + 1] = { col = 1, row = -1 }
+        call(guideButton.element, "addEventHandler", "button_over", function() selected = share + 1; lastCol = 1; paint() end)
+    end
 
     editor = makeEditor(panel, controller)
     call(root, "registerEventHandler", "button_secondary", function() close(); return true end)
@@ -1238,6 +1282,7 @@ function S.open(parent, controller)
         if event.button == "secondary" then close(); return true end
         if event.button == "alt2" then return toggleTheme() end
         if event.button == "alt1" then openGuide(); return true end
+        if event.button == "primary" and guideButton and selected == share + 1 then openGuide(); return true end
         if not (event.button == "up" or event.button == "down" or event.button == "left" or event.button == "right") then return end
         selected = gridMove(pos, selected, event.button, lastCol)
         if pos[selected].col then lastCol = pos[selected].col end
@@ -1562,7 +1607,7 @@ local function syncSongPicker(root, hidden)
     end
 end
 
-local STORAGE_NOTICES = { "BANK: Not enough stored Essence", "BANK: Withdrew 1000 Essence", "BANK: Full", "BANK: You need 1000 Essence", "BANK: Deposited 1000 Essence", "LOCKER: Retrieve the stored weapon first", "LOCKER: Keep another primary weapon before storing", "LOCKER: Special and melee weapons cannot be stored", "LOCKER: Weapon stored for a later match", "LOCKER: Empty", "LOCKER: Invalid saved weapon; nothing changed", "LOCKER: Weapon unavailable on this map", "LOCKER: You already carry this weapon", "LOCKER: Hold a primary weapon to replace", "LOCKER: Retrieval cancelled; weapon remains stored", "LOCKER: Could not give weapon; still stored", "LOCKER: Weapon retrieved", "BANK: Deposited 5000 Essence", "BANK: You need 5000 Essence" }
+local STORAGE_NOTICES = { "BANK: Not enough stored Essence", "BANK: Withdrew 1000 Essence", "BANK: Full", "BANK: You need 1000 Essence", "BANK: Deposited 1000 Essence", "LOCKER: Retrieve the stored weapon first", "LOCKER: Keep another primary weapon before storing", "LOCKER: Special and melee weapons cannot be stored", "LOCKER: Weapon stored for a later match", "LOCKER: Empty", "LOCKER: Invalid saved weapon; nothing changed", "LOCKER: Weapon unavailable on this map", "LOCKER: You already carry this weapon", "LOCKER: Hold a primary weapon to replace", "LOCKER: Retrieval cancelled; weapon remains stored", "LOCKER: Could not give weapon; still stored", "LOCKER: Weapon retrieved" }
 local GAMBLER_RESULTS = { "+3000 ESSENCE", "+5000 ESSENCE", "AMMO REFILLED", "RANDOM PERK", "LOST HALF YOUR ESSENCE", "NOTHING THIS TIME", "NOT ENOUGH ESSENCE (1000 REQUIRED)" }
 
 local KS_CRAFT = {
@@ -1735,7 +1780,7 @@ local function craftSupportTab(tab)
         setCraftRowField(row, "cost", streak.cost)
         setCraftRowField(row, "dynamiccost", streak.cost)
 
-        setCraftRowField(row, "itemref", "war_machine_launcher")
+        setCraftRowField(row, "itemref", "death_machine_gun")
         setCraftRowField(row, "vegaKillstreakRef", streak.ref)
         setCraftRowField(row, "image", KS_ICON[streak.ref] or "ui_default_white")
 
@@ -1908,7 +1953,7 @@ local function injectCraftingRowsDirect()
         setCraftRowField(row, "cost", streak.cost)
         setCraftRowField(row, "dynamiccost", streak.cost)
 
-        setCraftRowField(row, "itemref", "war_machine_launcher")
+        setCraftRowField(row, "itemref", "death_machine_gun")
         setCraftRowField(row, "vegaKillstreakRef", streak.ref)
         setCraftRowField(row, "image", KS_ICON[streak.ref] or "ui_default_white")
         setCraftRowField(row, "purchasenotify", "perk_choice_purchase")
@@ -2096,20 +2141,23 @@ local function setSlicedFrameImage(part, image)
 end
 local function paintPeekFrame(parts, image, focused, button, overlayImage)
     local frame, panel, fallback, overlay = parts[1], parts[2], parts[3], parts[4]
-    if parts.requestedImage ~= image then
+    local imageKey, overlayKey = tostring(image), tostring(overlayImage)
+    if parts.requestedImage ~= imageKey then
+        parts.requestedImage, parts.frameFailed = imageKey, nil
         local applied = image
         if image == PEEK_FRAME_FALLBACK or not setSlicedFrameImage(frame, image) then
             applied = PEEK_FRAME_FALLBACK
             if not parts.fallbackReady then
-                if not setSlicedFrameImage(fallback, applied) then return false end
+                if not setSlicedFrameImage(fallback, applied) then parts.frameFailed = true; return false end
                 parts.fallbackReady = true
             end
         end
-        parts.requestedImage, parts.appliedImage = image, applied
+        parts.appliedImage = applied
     end
-    if parts.requestedOverlay ~= overlayImage then
+    if parts.frameFailed then return false end
+    if parts.requestedOverlay ~= overlayKey then
         parts.overlayReady = overlayImage ~= nil and setSlicedFrameImage(overlay, overlayImage)
-        parts.requestedOverlay = overlayImage
+        parts.requestedOverlay = overlayKey
     end
     local alpha = (not button or focused) and 1 or 0.72
     local useFallback = parts.appliedImage == PEEK_FRAME_FALLBACK
@@ -2172,7 +2220,7 @@ end
 local PROMPTS = {
     [1] = { title = "GAMBLER", ready = true, cost = 1000, desc = function() return "Random reward or penalty. Once per round." end },
     [2] = { title = "GAMBLER", ready = false, desc = function() return "Used this round. Come back next round." end },
-    [3] = { title = "BANK", ready = true, desc = function(n) return "Balance: " .. n .. " / 250000. Interact: deposit 1000 (hold: 5000). Aim + Interact: withdraw 1000." end },
+    [3] = { title = "BANK", ready = true, desc = function(n) return "Balance: " .. n .. " / 250000. Interact: deposit 1000. Aim + Interact: withdraw 1000." end },
     [4] = { title = "WEAPON LOCKER", ready = true, desc = function() return "Empty. Interact: store your weapon." end },
     [5] = { title = "WEAPON LOCKER", ready = true, desc = function() return "Occupied. Interact: store. Aim + Interact: retrieve." end },
     [8] = { title = "93.5 PEEKS F.M.", ready = true, peeks = true, desc = function(catalog) return catalog > 0 and "Choose a song." or "Play this map's music easter egg song." end },
@@ -2605,7 +2653,7 @@ local function step()
     elseif prompted and peekShow(kind, payload) then
     elseif kind == 1 then gamblerText = "GAMBLER - Press Interact: 1000 Essence | Random reward or penalty"
     elseif kind == 2 then gamblerText = "GAMBLER - Used this round. Come back next round."
-    elseif kind == 3 then storageText = "BANK: " .. payload .. " / 250000 | Interact: deposit 1000 (hold: 5000) | Aim + Interact: withdraw 1000"
+    elseif kind == 3 then storageText = "BANK: " .. payload .. " / 250000 | Interact: deposit 1000 | Aim + Interact: withdraw 1000"
     elseif kind == 4 then storageText = "WEAPON LOCKER: EMPTY | Interact: store | Aim + Interact: retrieve"
     elseif kind == 5 then storageText = "WEAPON LOCKER: OCCUPIED | Interact: store | Aim + Interact: retrieve"
     elseif kind == 6 then storageText = STORAGE_NOTICES[payload + 1] or ""
