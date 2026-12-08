@@ -5,6 +5,26 @@ rawset(_G,"VegaPresets",P)
 local catalog=rawget(_G,"VegaPresetCatalog")or {}
 rawset(_G,"VegaPresetCatalog",catalog)
 local function state()return rawget(_G,"BO7ZMMenuBackground")end
+local function get(t,k)
+    if not t then return nil end
+    local ok,v=pcall(function()return t[k]end)
+    if ok and v~=nil then return v end
+    local h=rawget(_G,"xhash")
+    if type(h)=="function" then ok,v=pcall(function()return t[h(k)]end);if ok then return v end end
+end
+local function active()
+    local engine=rawget(_G,"Engine")
+    local frontendValue=get(engine,"InFrontend")
+    if type(frontendValue)~="function" then return false end
+    local ok,result=pcall(frontendValue)
+    if not ok or result~=true then return false end
+    local loading=get(get(rawget(_G,"LUI"),"LoadingScreenManager"),"IsGameLoading")
+    if type(loading)=="function" then
+        local okState,isLoading=pcall(loading)
+        if okState and isLoading==true then return false end
+    end
+    return true
+end
 catalog["remember_us_music"]=catalog["remember_us_music"]or{label="Remember Us",background="remember_us_menu_music",order=1}
 catalog["remember_us_video"]=catalog["remember_us_video"]or{label="Remember Us (Video Audio)",background="rex_boss_rush",order=2}
 local function backgroundInstalled(name)
@@ -51,6 +71,7 @@ function P.list()
     return result
 end
 function P.select(id)
+    if not active() then return false end
     local s=state();if not s or not P.available(id)then return false end
     local old=P.definition()
     if old and old.deactivate then old.deactivate()end
@@ -76,6 +97,7 @@ function P.background(fallback)
     return definition and definition.background or fallback
 end
 function P.decorateMap(menu,controller,data)
+    if not active() then return end
     local definition=P.definition()
     if definition and definition.decorateMap then definition.decorateMap(menu,controller,data)end
 end

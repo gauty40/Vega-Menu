@@ -1,5 +1,10 @@
 local old = rawget(_G, "VegaBO1MapSelect")
-if old then old.enabled = false end
+if old then
+    old.enabled = false
+    for _, hook in ipairs(old.hooks or {}) do
+        if hook.object[hook.key] == hook.wrapper then pcall(function() hook.object[hook.key] = hook.original end) end
+    end
+end
 local S = {enabled = true, building = false}
 rawset(_G, "VegaBO1MapSelect", S)
 local function index(t, k) return t[k] end
@@ -18,11 +23,22 @@ local function call(t, k, ...)
     local f = get(t, k)
     if type(f) == "function" then return f(t, ...) end
 end
-local function log(...) end
+local function inFrontend()
+    local f = get(rawget(_G, "Engine"), "InFrontend")
+    if type(f) ~= "function" then return false end
+    local ok, result = pcall(f)
+    return ok and result == true
+end
+local function gameLoading()
+    local f = get(get(rawget(_G, "LUI"), "LoadingScreenManager"), "IsGameLoading")
+    if type(f) ~= "function" then return false end
+    local ok, result = pcall(f)
+    return ok and result == true
+end
+local function active() return S.enabled and inFrontend() and not gameLoading() end
 local function safe(f)
     return function(...)
         local ok, result = pcall(f, ...)
-        if not ok and S.error ~= result then S.error = result;  end
         return ok and result or nil
     end
 end
@@ -85,7 +101,6 @@ local function text(menu, id, x, y, w, h, size, align)
 end
 local THEMES = {
     {id="blue", label="MAIN BACKGROUND", image="vega_bo1_map_select_blue", color=0x9c65ff},
-    {id="black", label="BLACK", image="vega_bo1_map_select_black", color=0x9c65ff},
 }
 local PANEL_COLOURS = {
     {id="original", label="ORIGINAL"},
@@ -244,7 +259,7 @@ local function previewFor(title, row, c)
 end
 local refresh
 local function update(menu, c)
-    if not S.enabled or nativeEndgame() then return end
+    if not active() or nativeEndgame() then return end
     local data = get(menu, "vegaBO1Map")
     if not data or data.pocActive then return end
     for _, id in ipairs({"MenuTitle", "gradient", "Darkener", "subheaderline", "subheader", "breadcrumb", "clockicon", "playlistchallenges", "helperbar", "infoPanel"}) do
@@ -317,14 +332,14 @@ refresh = function(menu, c, focusedRow, focusedMapRow)
     end
 end
 function S.decorate(menu, c)
-    if not S.enabled or nativeEndgame() or get(menu, "vegaBO1Map") then return end
+    if not active() or nativeEndgame() or get(menu, "vegaBO1Map") then return end
     local background = make("UIImage")
     if not background then return end
     background.id = "VegaBO1MapBackground"
     call(background, "SetAnchorsAndPosition", 0, 0, 0, 0, 0, 0, 0, 0)
     call(background, "setPriority", 200)
     call(background, "SetHandleMouse", false)
-    image(background, "vega_bo1_map_select")
+    image(background, "vega_bo1_map_select_blue")
     call(menu, "addElement", background)
     local data = {background = background, isParty = isName(get(menu, "id"), "ZMMatchSettings")}
     menu.vegaBO1Map = data
@@ -400,24 +415,13 @@ function S.decorate(menu, c)
         call(data.background, "SetHueValue", 0)
         call(data.background, "SetRGB", colour.rgb or 0xffffff)
         call(data.colourLabel, "setText", "PANEL COLOUR: " .. colour.label .. "  [RB]")
-        call(data.themeLabel, "setText", "BACKGROUND: " .. chosen.label .. (data.isParty and "  [Y]" or "  [X]"))
         call(data.backLabel, "SetAlpha", (chosen.id~="classic" or colour.rgb ~= nil) and 1 or 0)
         safe(update)(menu, c)
     end
-    local function cycleTheme(delta)
-        local current = theme()
-        local index = 1
-        for i, item in ipairs(THEMES) do if item.id==current.id then index=i; break end end
-        local chosen = THEMES[((index-1+delta) % #THEMES)+1]
-        S.themeId = chosen.id
-        local save = get(rawget(_G, "BO7ZMMenuBackground"), "storeSet")
-        if type(save)=="function" then save("mapselecttheme", chosen.id) end
-        applyTheme()
-    end
-    local function cycleColour()
+    local function cycleColour(delta)
         local current, index = panelColour(), 1
         for i, colour in ipairs(PANEL_COLOURS) do if colour.id==current.id then index=i; break end end
-        local chosen = PANEL_COLOURS[(index % #PANEL_COLOURS)+1]
+        local chosen = PANEL_COLOURS[((index - 1 + (delta or 1)) % #PANEL_COLOURS)+1]
         S.colourId = chosen.id
         local save = get(rawget(_G, "BO7ZMMenuBackground"), "storeSet")
         if type(save)=="function" then save("mapselectcolour", chosen.id) end
@@ -450,27 +454,26 @@ function S.decorate(menu, c)
         call(caption, "setPriority", 204); call(caption, "setText", label)
         return caption
     end
-    data.colourLabel = themeButton("VegaMapPanelColour", 650, 440, "", cycleColour)
-    call(menu, "AddGamepadEventCallback", "button_shoulderr", safe(function() cycleColour(); return true end))
-    themeButton("VegaMapThemePrevious", 1108, 44, "<", function() cycleTheme(-1) end)
-    data.themeLabel = themeButton("VegaMapTheme", 1156, 404, "", function() cycleTheme(1) end)
-    themeButton("VegaMapThemeNext", 1564, 44, ">", function() cycleTheme(1) end)
+    themeButton("VegaMapColourPrevious", 1108, 44, "<", function() cycleColour(-1) end)
+    data.colourLabel = themeButton("VegaMapPanelColour", 1156, 404, "", function() cycleColour(1) end)
+    themeButton("VegaMapColourNext", 1564, 44, ">", function() cycleColour(1) end)
+    call(menu, "AddGamepadEventCallback", "button_shoulderr", safe(function() cycleColour(1); return true end))
     data.backLabel = text(menu, "VegaMapBackLabel", 353, 980, 74, 36, 26, 1)
     call(data.backLabel, "setText", "Back")
-    call(menu, "AddGamepadEventCallback", data.isParty and "button_alt2" or "button_alt1", safe(function() cycleTheme(1); return true end))
-    call(menu, "CreateEventTimer", "vega_bo1_map_watch", 100, {immediate=false, callbackFunc=safe(function() update(menu, c) end)})
+    call(menu, "CreateEventTimer", "vega_bo1_map_watch", 100, {immediate=false, callbackFunc=safe(function()
+        if not active() then call(menu, "RemoveEventTimer", "vega_bo1_map_watch"); return end
+        update(menu, c)
+    end)})
     safe(update)(menu, c)
     safe(applyTheme)()
     local presets=rawget(_G,"VegaPresets")
     if presets then presets.decorateMap(menu,c,data)end
 end
-function S.restore(menu)
-    safe(update)(menu, 0)
-end
 local builder = rawget(_G, "MenuBuilder")
 local original = get(builder, "buildMenu")
 if type(original) == "function" then
     local wrapper = function(name, options, ...)
+        if not active() then return original(name, options, ...) end
         if nativeEndgame() then return original(name, options, ...) end
         local target = S.enabled and (isName(name, "ZMMapSelection") or isName(name, "ZMMatchSettings"))
         if target then S.building = true; S.buildingParty = isName(name, "ZMMatchSettings") end
@@ -480,14 +483,20 @@ if type(original) == "function" then
         return menu
     end
     builder.buildMenu = wrapper
+    S.hooks = S.hooks or {}
+    S.hooks[#S.hooks + 1] = {object=builder, key="buildMenu", original=original, wrapper=wrapper}
     local h = rawget(_G, "xhash")
-    if type(h)=="function" then builder[h("buildMenu")] = wrapper end
+    if type(h)=="function" then
+        local key = h("buildMenu")
+        builder[key] = wrapper
+        if key ~= "buildMenu" then S.hooks[#S.hooks + 1] = {object=builder, key=key, original=original, wrapper=wrapper} end
+    end
 end
 local grid = get(rawget(_G, "LUI"), "uigrid2")
 local new = get(grid, "new")
 if type(new) == "function" then
     local wrapper = function(parent, config, ...)
-        if S.enabled and not nativeEndgame() and S.building and type(config)=="table" and type(config.layoutdata)=="table" then
+        if active() and not nativeEndgame() and S.building and type(config)=="table" and type(config.layoutdata)=="table" then
             local copy, layout = {}, {}
             for k,v in pairs(config) do copy[k]=v end
             for k,v in pairs(config.layoutdata) do layout[k]=v end
@@ -498,6 +507,12 @@ if type(new) == "function" then
         return new(parent, config, ...)
     end
     grid.new = wrapper
+    S.hooks = S.hooks or {}
+    S.hooks[#S.hooks + 1] = {object=grid, key="new", original=new, wrapper=wrapper}
     local h = rawget(_G, "xhash")
-    if type(h)=="function" then grid[h("new")]=wrapper end
+    if type(h)=="function" then
+        local key = h("new")
+        grid[key]=wrapper
+        if key ~= "new" then S.hooks[#S.hooks + 1] = {object=grid, key=key, original=new, wrapper=wrapper} end
+    end
 end

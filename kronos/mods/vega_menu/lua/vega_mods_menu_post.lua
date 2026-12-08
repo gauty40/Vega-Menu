@@ -19,7 +19,37 @@ local function call(t, key, ...)
     local f = get(t, key)
     if type(f) == "function" then return f(t, ...) end
 end
+local function active()
+    local frontend = get(rawget(_G, "Engine"), "InFrontend")
+    if type(frontend) ~= "function" then return false end
+    local ok, result = pcall(frontend)
+    if not ok or result ~= true then return false end
+    local loading = get(get(rawget(_G, "LUI"), "LoadingScreenManager"), "IsGameLoading")
+    if type(loading) == "function" then
+        local okLoading, isLoading = pcall(loading)
+        if okLoading and isLoading == true then return false end
+    end
+    return true
+end
 local function make(kind) return get(get(rawget(_G, "LUI"), kind), "new")() end
+local function screenWidth()
+    local engine = rawget(_G, "Engine")
+    local ratio, getAspect = nil, get(engine, "GetAspectRatio")
+    if type(getAspect) == "function" then
+        local ok, value = pcall(getAspect)
+        if ok then ratio = tonumber(value) end
+    end
+    if not ratio then
+        local getW, getH = get(engine, "GetDisplayWidth"), get(engine, "GetDisplayHeight")
+        if type(getW) == "function" and type(getH) == "function" then
+            local okW, w = pcall(getW)
+            local okH, h = pcall(getH)
+            if okW and okH and tonumber(w) and tonumber(h) and tonumber(h) > 0 then ratio = tonumber(w) / tonumber(h) end
+        end
+    end
+    if not ratio or ratio < 1 or ratio > 5 then ratio = 16 / 9 end
+    return math.floor(1080 * ratio + 0.5)
+end
 local function position(e, x, y, w, h) call(e, "SetAnchorsAndPosition", 0, 1, 0, 1, x, x + w, y, y + h) end
 local PT = function(size) return size * (rawget(_G, "_PT") or 1) end
 local function text(parent, value, x, y, w, h)
@@ -40,16 +70,39 @@ local function rect(parent, x, y, w, h, color, alpha)
 end
 local SKIN = { fill = 0x101118, fillAlpha = 0.72, frame = 0x383b41, accent = 0x4a4d55, frameFocus = 0xa47bff, glow = 0x6a2cff,
                bar = 0xa47bff, text = 0xd9dae0, textOn = 0xffffff, off = 0x96999f, warn = 0xffc24a }
-local function skin(button, w, h)
-    local s = { glow = rect(button, -5, -5, w + 10, h + 10, SKIN.glow, 0) }
+
+local USE_SELECTED_BUTTON_THEME = false
+local function gameButton(controller)
+    if not USE_SELECTED_BUTTON_THEME then
+        local builder = rawget(_G, "MenuBuilder")
+        local build = get(builder, "BuildRegisteredType")
+        if type(build) == "function" then
+            local ok, button = pcall(build, "genericbutton", { controllerIndex = controller })
+            if ok and button then return button, true, get(button, "text") end
+        end
+    end
+    return make("UIButton"), false, nil
+end
+local function skin(button, w, h, native)
+    if native then return { element = button, w = w, h = h, native = true } end
+    local s = { element = button, w = w, h = h, parts = {}, glow = rect(button, -5, -5, w + 10, h + 10, SKIN.glow, 0) }
     s.fill = rect(button, 0, 0, w, h, SKIN.fill, SKIN.fillAlpha)
     s.bar = rect(button, 0, 0, 3, h, SKIN.bar, 0)
     s.edges = { rect(button, 0, 0, w, 1, SKIN.frame), rect(button, 0, h - 1, w, 1, SKIN.frame),
                 rect(button, 0, 0, 1, h, SKIN.frame), rect(button, w - 1, 0, 1, h, SKIN.frame) }
     s.accent = rect(button, 0, 0, math.min(40, w), 3, SKIN.accent)
+    s.frame = { s.edges[1], s.edges[2], s.edges[3], s.edges[4], s.accent }
     return s
 end
 local function paintSkin(s, focused, on, label)
+    if s.native then return end
+    local theme = rawget(_G, "BO7ZMMenuBackground")
+    local paint = get(theme, "paintButton")
+    if type(paint) == "function" and label then
+        s.text = label
+        s.anchor = label
+        if pcall(paint, s, focused, on, nil, false) then return end
+    end
     call(s.glow, "SetAlpha", focused and 0.35 or 0)
     call(s.bar, "SetAlpha", on and 1 or 0)
     for _, edge in ipairs(s.edges) do call(edge, "SetRGB", focused and SKIN.frameFocus or SKIN.frame) end
@@ -237,6 +290,7 @@ end
 local PER_PAGE, COLS, ROWS = 16, 2, 8
 local open
 open = function(parent, controller)
+    if not active() then return false end
     if S.panel then call(S.panel, "closeTree"); S.panel = nil end
     local mods, err = readMods()
     mods = mods or {}
@@ -249,12 +303,16 @@ open = function(parent, controller)
     local page = math.min(math.max(tonumber(S.page) or 1, 1), pageCount)
     S.page = page
     if not S.hidden then S.hidden = hideMenuUI(parent) end
+    local sw = screenWidth()
+    local backdrop = make("UIElement")
+    position(backdrop, 0, 0, sw, 1080)
+    call(backdrop, "SetPriority", 1000)
+    rect(backdrop, 0, 0, sw, 1080, 0x000000, 0.35)
+    rect(backdrop, 0, 0, sw, 80, 0x15171b, 0.85)
     local panel = make("UIVerticalNavigator")
     panel.id = "VegaModsMenu"
-    position(panel, 0, 0, 1920, 1080)
+    position(panel, math.max(0, (sw - 1920) / 2), 0, 1920, 1080)
     call(panel, "SetPriority", 1000)
-    rect(panel, 0, 0, 1920, 1080, 0x000000, 0.35)
-    rect(panel, 0, 0, 1920, 80, 0x15171b, 0.85)
     call(text(panel, "MODS", 280, 30, 450, 36), "SetFontSize", PT(28))
     text(panel, "INSTALLED MODS  /  " .. page .. " OF " .. pageCount, 96, 112, 700, 28)
     local detailName = bold(text(panel, "", 1372, 150, 448, 40))
@@ -303,7 +361,7 @@ open = function(parent, controller)
     end
     local function focusOn(button) call(button, "processEvent", { name = "gain_focus", controller = controller }) end
     local function close()
-        call(panel, "closeTree")
+        call(backdrop, "closeTree")
         S.panel = nil
         restoreMenuUI(S.hidden)
         S.hidden = nil
@@ -322,14 +380,21 @@ open = function(parent, controller)
     for i, m in ipairs(shown) do
         local index = i
         local col, row = math.floor((i - 1) / ROWS), (i - 1) % ROWS
-        local button = make("UIButton")
+        local button, native, nativeLabel = gameButton(controller)
         button.id = "VegaMod_" .. m.id
         position(button, 96 + col * 600, 176 + row * 86, 584, 74)
         call(button, "setHandleMouse", true)
         call(button, "setFocusable", true)
-        skins[i] = skin(button, 584, 74)
-        labels[i] = bold(text(button, string.upper(m.name), 16, 18, 380, 30))
+        skins[i] = skin(button, 584, 74, native)
+        labels[i] = nativeLabel or bold(text(button, string.upper(m.name), 16, 18, 380, 30))
+        position(labels[i], 16, 18, 380, 30)
+        bold(labels[i])
+        call(labels[i], "setText", string.upper(m.name))
         call(labels[i], "SetFontSize", PT(20))
+        skins[i].name = string.upper(m.name)
+        skins[i].textRect = { 16, 18, 380, 30 }
+        skins[i].textSize = 20
+        skins[i].align = 0
         states[i] = text(button, "", 380, 20, 188, 28)
         call(states[i], "SetFontSize", PT(18))
         call(states[i], "SetAlignment", 2)
@@ -350,15 +415,22 @@ open = function(parent, controller)
         buttons[i] = button
     end
     local function footerButton(label, x, w, action)
-        local button = make("UIButton")
+        local button, native, nativeLabel = gameButton(controller)
         local index = #footerButtons + 1
         position(button, x, 967, w, 50)
-        footerSkins[index] = skin(button, w, 50)
+        footerSkins[index] = skin(button, w, 50, native)
         call(button, "setFocusable", true)
         call(button, "setHandleMouse", true)
-        footerLabels[index] = bold(text(button, label, 0, 5, w, 34))
+        footerLabels[index] = nativeLabel or bold(text(button, label, 0, 5, w, 34))
+        position(footerLabels[index], 0, 5, w, 34)
+        bold(footerLabels[index])
+        call(footerLabels[index], "setText", label)
         call(footerLabels[index], "SetFontSize", PT(18))
         centerText(footerLabels[index])
+        footerSkins[index].name = label
+        footerSkins[index].textRect = { 0, 5, w, 34 }
+        footerSkins[index].textSize = 18
+        footerSkins[index].align = 2
         call(button, "registerEventHandler", "button_action", function() action(); return true end)
         call(button, "registerEventHandler", "button_over", function() footer = index; paint() end)
         call(panel, "addElement", button)
@@ -396,8 +468,9 @@ open = function(parent, controller)
         paint()
         return true
     end)
-    call(parent, "addElement", panel)
-    S.panel = panel
+    call(backdrop, "addElement", panel)
+    call(parent, "addElement", backdrop)
+    S.panel = backdrop
     if #buttons > 0 then focusOn(buttons[1]) else footer = 1; focusOn(footerButtons[1]) end
     paint()
 end

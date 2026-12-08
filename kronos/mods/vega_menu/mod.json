@@ -1,7 +1,7 @@
 {
     "name": "Vega Menu",
     "author": "Gauty",
-    "version": "1.1.1",
+    "version": "1.0",
     "type": "ui",
-    "description": "Vega is a custom menu mod centered around Zombies that also works with Multiplayer. It lets you fully customize the pregame menus by moving widgets, adding custom backgrounds, enabling or disabling widgets, and resizing them. You can also edit the layout of in-game HUDs and use quality-of-life enhancements inspired by the All Around Enhancement mod for BO3, including dropping points, refunding perks, and a bank and weapon storage system (currently in beta). Vega also supports presets released as separate mods that depend on it as a base, allowing much more in-depth menu changes such as a BO2 overhaul."
+    "description": "The Vega mod lets you fully customize the pregame menus by moving widgets, adding custom backgrounds, enabling or disabling widgets, and resizing them. You can also edit the layout of in-game HUDs and use quality-of-life enhancements inspired by the All Around Enhancement mod for BO3, including dropping points, refunding perks, a bank and weapon locker system, cut MP killstreaks and much more. Vega also supports presets released as separate mods that depend on it as a base, allowing much more in-depth menu changes such as a BO2 overhaul. If you discover any bugs or have any feedback feel free to contact me in the Kronos Discord or on Twitter/X @Gauty40"
 }

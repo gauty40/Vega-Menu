@@ -33,9 +33,7 @@ local function call(t, k, ...)
     if type(f) == "function" then return pcall(f, t, ...) end
     return false
 end
-local function log(...) end
 local function printLine() end
-local function once(k, m) if not S.reported[k] then S.reported[k] = true;  end end
 local HASHES = {}
 local function isName(name, wanted)
     if name == wanted then return true end
@@ -136,6 +134,9 @@ local function parse(s)
 end
 local DEFAULTS = { 0, 0, 100, 1, 0, 0, 0 }
 local function fieldsOf(v) return { v[1] or 0, v[2] or 0, v[3] or 100, v[4] == false and 0 or 1, v[5] or 0, v[6] or 0, v[7] or 0 } end
+
+local DEFAULT_PART_OFFSETS = { QUEST = { 0, 96, 100, true, 0, 0, 0 } }
+local function defaultPartOffset(name) return DEFAULT_PART_OFFSETS[name] end
 local function serialize(t)
     local keys = {}
     for k, v in pairs(t) do
@@ -201,8 +202,44 @@ local PARTS = {
     { "zmammocounterpanelclassic", "AMMO" }, { "zmhudloadoutwidget", "WEAPON" },
     { "roundnumbercontainer", "ROUND" }, { "gobblegumlist", "GOBBLEGUMS", key = "v3", wrap = true },
     { "scriptedwidgetpoweruptimerscontainer0", "POWERUPS", "scriptedwidgetpoweruptimerscontainer1", wrap = true },
+
+    { "vegazombiecounter", "ZOMBIE COUNTER" },
+
+    { "vegapeekradio", "PEEKS F.M." },
 }
 local MEASURE = {
+
+    vegazombiecounter = function(el)
+        local st = S.applied[el]
+        local base = el.vegaBaseRect
+        if not base or not st then
+            local x1, y1, x2, y2 = rectOf(el)
+            if not x1 then return nil end
+            if not st then el.vegaBaseRect = { x1, y1, x2, y2 }; return x1, y1, x2, y2 end
+            local ox, oy = (st.lx or 0) * st.k, (st.ly or 0) * st.k
+            base = { x1 - ox, y1 - oy, x1 - ox + (x2 - x1) / (st.size or 1), y1 - oy + (y2 - y1) / (st.size or 1) }
+            el.vegaBaseRect = base
+        end
+        local ox, oy, k = (st.lx or 0) * st.k, (st.ly or 0) * st.k, st.size or 1
+        return base[1] + ox, base[2] + oy, base[1] + ox + (base[3] - base[1]) * k, base[2] + oy + (base[4] - base[2]) * k
+    end,
+
+    vegapeekradio = function(el)
+
+        local st = S.applied[el]
+        local base = el.vegaBaseRect
+        if not base or not st then
+            local x1, y1, x2, y2 = rectOf(el)
+            if not x1 then return nil end
+            if not st then el.vegaBaseRect = { x1, y1, x2, y2 }; return x1, y1, x2, y2 end
+
+            local ox, oy = (st.lx or 0) * st.k, (st.ly or 0) * st.k
+            base = { x1 - ox, y1 - oy, x1 - ox + (x2 - x1) / (st.size or 1), y1 - oy + (y2 - y1) / (st.size or 1) }
+            el.vegaBaseRect = base
+        end
+        local ox, oy, k = (st.lx or 0) * st.k, (st.ly or 0) * st.k, st.size or 1
+        return base[1] + ox, base[2] + oy, base[1] + ox + (base[3] - base[1]) * k, base[2] + oy + (base[4] - base[2]) * k
+    end,
     compass = function(el)
         local x1, y1, x2, y2 = rectOf(el)
         if not x1 then return nil end
@@ -227,7 +264,6 @@ local function wrapperOf(e)
         return box
     end)
     if ok and made then  return made end
-    once("wrapErr" .. tostring(get(e, "id")), "could not wrap " .. tostring(get(e, "id")) .. ": " .. tostring(made))
 end
 local function partOf(e)
     local id = get(e, "id")
@@ -344,7 +380,6 @@ local function hudContainer()
         if z then break end
     end
     S.zmhud = z
-    if z then once("hudFound", "HUD found") end
     return z and (rel(z, "getParent") or z) or nil
 end
 local function anchorsOf(e)
@@ -385,9 +420,8 @@ local function applyOffset(e, dx, dy, size, on, boxX, boxY)
         st = { base = cur, k = scaleOf(e, cur), lx = 0, ly = 0, size = 1,
             rx = (boxX or cx) - cx, ry = (boxY or cy) - cy }
         S.applied[e] = st
-    elseif not same(cur, st.base, st.lx, st.ly) then
+    elseif not get(e, "vegaLayoutPosition") and not same(cur, st.base, st.lx, st.ly) then
         st.base = cur
-        once("rebase" .. tostring(get(e, "id")), "the game moved " .. tostring(get(e, "id")) .. " (animation?); offset re-applied")
     end
     if size ~= st.size then
         call(e, "SetScale", size - 1, 0)
@@ -404,6 +438,16 @@ local function applyOffset(e, dx, dy, size, on, boxX, boxY)
         call(e, "SetAlpha", 1, 0)
         st.hid = false
     end
+end
+function S.rebaseWidget(e, x, y, w, h)
+    local st = S.applied[e]
+    if not st then return false end
+    st.base = {
+        leftAnchor = 0, rightAnchor = 1, topAnchor = 0, bottomAnchor = 1,
+        left = x, right = x + w, top = y, bottom = y + h,
+    }
+    setPos(e, st.base, st.lx, st.ly)
+    return true
 end
 local TINTS = {
     { "CYAN", 0x6fe3ff }, { "BLUE", 0x4f8cff }, { "PURPLE", 0xa47bff }, { "PINK", 0xff6ad5 }, { "RED", 0xff4b3e },
@@ -448,7 +492,7 @@ local function themeHue(canShift, color)
 end
 local function setHue(el, canShift, color)
     local ok, h = pcall(themeHue, canShift, color)
-    if not ok then once("hueErr", "theme hue failed: " .. tostring(h)); return end
+    if not ok then return end
     call(el, "SetHueValue", math.max(-1, math.min(1, h.H / 360)))
     call(el, "SetHueSaturation", h.S)
     call(el, "SetHueLuminance", h.L)
@@ -487,7 +531,6 @@ local function officialThemes()
             end
         end
     end)
-    if not ok then  end
     S.officialThemes = list
     return list
 end
@@ -534,7 +577,6 @@ local function streamImages(names, hud)
         if okM and m then mats[#mats + 1] = m end
     end
     local ok, err = pcall(function() S.themeStreamer:SetupImageTableStreamer(mats, false) end)
-    if not ok then once("streamErr", "could not stream theme images: " .. tostring(err)) end
 end
 local function themeStates(e, theme, depth)
     if depth > 6 then return end
@@ -582,10 +624,6 @@ local function applyOfficialTheme(els, idx, hud)
                     local okL, loaded = pcall(function() return rawget(_G, "Engine").IsImageAssetLoaded(img) end)
                     local _, vis = call(fr.el, "IsVisible")
                     local okR, x1, y1, x2, y2 = pcall(function() return fr.el:getCurrentGlobalRect() end)
-                    once("themeImg" .. theme.label .. tostring(fr.field) .. tostring(loaded) .. tostring(fr.el),
-                        "theme " .. theme.label .. ": " .. tostring(fr.field) .. " = " .. tostring(img)
-                        .. " loaded=" .. (okL and tostring(loaded) or "?") .. " frameVisible=" .. tostring(vis)
-                        .. " rect=" .. (okR and string.format("%d,%d %dx%d", x1 or 0, y1 or 0, (x2 or 0) - (x1 or 0), (y2 or 0) - (y1 or 0)) or "?"))
                 else
                     call(fr.el, "SetVisible", false)
                 end
@@ -676,7 +714,6 @@ skinFor = function(idx, partName, hud)
         if not sp then
             local ok, w = pcall(fn, 0, "vegaskin" .. key:gsub("%W", ""))
             if not ok or not w then
-                once("skinErr" .. key, "could not build HUD theme " .. def.name .. " " .. partName .. ": " .. tostring(w))
                 return nil
             end
             call(hud, "addElement", w)
@@ -691,7 +728,6 @@ skinFor = function(idx, partName, hud)
     if not sp then
         local ok, panel = pcall(def.build, 0, def.id)
         if not ok or not panel then
-            once("skinErr" .. def.name, "could not build HUD theme " .. def.name .. " for a part: " .. tostring(panel))
             return nil
         end
         call(hud, "addElement", panel)
@@ -704,8 +740,6 @@ skinFor = function(idx, partName, hud)
         sp.keep[partName] = piece
         local counts = {}
         for i, c in ipairs(children(sp.panel)) do counts[i] = tostring(#children(c)) end
-        once("skinPiece" .. def.name .. partName, "skin " .. def.name .. " piece for " .. partName .. ": "
-            .. (piece and "found" or "MISSING") .. " (panel pieces per corner: " .. table.concat(counts, ",") .. ")")
         if piece then call(piece, "SetAlpha", 1, 0) end
     end
     sp.wanted = sp.wanted or {}
@@ -738,7 +772,7 @@ local function addedPanel(key, build, hud, single)
     if sp and rel(sp.panel, "getParent") == nil then sp = nil end
     if not sp then
         local ok, p = pcall(build)
-        if not ok or not p then once("addErr" .. key, "could not build custom HUD widget " .. key .. ": " .. tostring(p)); return nil end
+        if not ok or not p then return nil end
         call(hud, "addElement", p)
         sp = { panel = p, keep = {}, single = single }
         S.skinPanels[key] = sp
@@ -822,7 +856,7 @@ local function applySaved()
     end
     local saved = S.offsets or parse(stored)
     S.offsets = saved
-    if next(saved) == nil and next(S.applied) == nil then return end
+    if next(saved) == nil and next(S.applied) == nil and next(DEFAULT_PART_OFFSETS) == nil then return end
     local hud = hudContainer()
     if not hud then return end
     S.scanAge = (S.scanAge or 0) + 1
@@ -833,7 +867,7 @@ local function applySaved()
     S.wantedImages = {}
     S.themedParts = S.themedParts or {}
     for _, p in ipairs(S.scanParts) do
-        local o = saved[p.key]
+        local o = saved[p.key] or defaultPartOffset(p.name)
         local themeIdx = o and o[7] or 0
         if S.scanAge % 4 == 0 and THEME_PARTS[p.name] and (themeIdx > 0 or S.themedParts[p.key]) then
             applyOfficialTheme(p.els, themeIdx, hud)
@@ -855,6 +889,24 @@ local function applySaved()
     if fullPass then streamImages(S.wantedImages, hud) end
 end
 local function make(kind) local f = get(get(rawget(_G, "LUI"), kind), "new"); return f and f() or nil end
+local function screenWidth()
+    local engine = rawget(_G, "Engine")
+    local ratio, getAspect = nil, get(engine, "GetAspectRatio")
+    if type(getAspect) == "function" then
+        local ok, value = pcall(getAspect)
+        if ok then ratio = tonumber(value) end
+    end
+    if not ratio then
+        local getW, getH = get(engine, "GetDisplayWidth"), get(engine, "GetDisplayHeight")
+        if type(getW) == "function" and type(getH) == "function" then
+            local okW, w = pcall(getW)
+            local okH, h = pcall(getH)
+            if okW and okH and tonumber(w) and tonumber(h) and tonumber(h) > 0 then ratio = tonumber(w) / tonumber(h) end
+        end
+    end
+    if not ratio or ratio < 1 or ratio > 5 then ratio = 16 / 9 end
+    return math.floor(1080 * ratio + 0.5)
+end
 local function place(e, x, y, w, h) call(e, "SetAnchorsAndPosition", 0, 1, 0, 1, x, x + w, y, y + h) end
 local function rect(p, x, y, w, h, rgb, a)
     local e = make("UIImage")
@@ -928,7 +980,6 @@ local function exemptHudConditions()
                     return original(...)
                 end
             end)
-            if not ok then  end
         end
     end
 end
@@ -936,7 +987,6 @@ local function refreshHud()
     local z = S.zmhud
     if not z then return end
     local ok, err = pcall(function() z:UpdateWidgetsVisibility() end)
-    if not ok then once("vis", "UpdateWidgetsVisibility failed: " .. tostring(err)) end
 end
 local function hideAround(menu, hud)
     local hidden = {}
@@ -1025,36 +1075,20 @@ local function buildBoxes()
     if not hud then return end
     S.emptyParts = {}
     local parts = collect(hud)
-    local function describe(e)
-        if not e then return "nil" end
-        local okV, v = pcall(function() return e:IsVisible() end)
-        local x1, y1, x2, y2 = rectOf(e)
-        local kids = children(e)
-        return string.format("alpha=%.2f visible=%s children=%d rect=%s", alphaOf(e), okV and tostring(v) or "?",
-            #kids, x1 and string.format("%d,%d %dx%d", x1, y1, x2 - x1, y2 - y1) or "none")
-    end
-    for name, e in pairs(S.emptyParts) do
-        local kid = children(e)[1]
-        local grandkid = kid and children(kid)[1]
-    end
-    local found, names, missing = {}, {}, {}
-    for _, p in ipairs(parts) do found[p.name] = true; names[#names + 1] = p.name end
-    for _, p in ipairs(PARTS) do if not found[p[2]] then missing[#missing + 1] = p[2] end end
     if S.snap ~= false then
         for i = 0, math.floor(SW / GRID) do rect(layer, i * GRID, 0, 1, SH, COL.focus, i % 4 == 0 and 0.22 or 0.08) end
         for i = 0, math.floor(SH / GRID) do rect(layer, 0, i * GRID, SW, 1, COL.focus, i % 4 == 0 and 0.22 or 0.08) end
     end
     local function saveAndRemeasure()
         local s = serialize(S.offsets)
-        if not storeSet(s) then  end
-        if #s > 600 then once("big", "HUD layout entry is " .. #s .. " characters; kronos_bo6_var is shared and small") end
+        storeSet(s)
         local ed = S.editor
         local w = ed and select(2, call(ed, "Wait", 120))
         if w then w.onComplete = function() if S.editor == ed then pcall(buildBoxes) end end end
     end
     for _, part in ipairs(parts) do
         local x, y, w, h = part.x1, part.y1, math.max(96, part.x2 - part.x1), math.max(48, part.y2 - part.y1)
-        local o = S.offsets[part.key] or { 0, 0, 100, true }
+        local o = S.offsets[part.key] or defaultPartOffset(part.name) or { 0, 0, 100, true }
         S.offsets[part.key] = o
         o[3], o[4] = o[3] or 100, o[4] ~= false
         local function apply()
@@ -1187,7 +1221,7 @@ local function buildBoxes()
             local function themeText() return "THEME: " .. opts[current()].label end
             local thText
             local function step(dir)
-                if #opts == 1 then ; return true end
+                if #opts == 1 then return true end
                 local op = opts[(current() - 1 + dir) % #opts + 1]
                 local skinChanged = op.s ~= (o[6] or 0)
                 o[7], o[6] = op.t, op.s
@@ -1272,14 +1306,15 @@ end
 local function openEditor(source)
     if S.editor then pcall(closeEditor) end
     local hud = hudContainer()
-    if not hud then ; return end
+    if not hud then return end
     local menu = flowGet("GetVisibleMenu")
     if not menu then
         local top, guard = source, 0
         while rel(top, "getParent") ~= nil and rel(rel(top, "getParent"), "getParent") ~= nil and guard < 30 do top, guard = rel(top, "getParent"), guard + 1 end
         menu = top
     end
-    if not menu then ; return end
+    if not menu then return end
+    SW = screenWidth()
     S.offsets = parse(storeGet())
     local ed = make("UIElement")
     call(ed, "SetAnchorsAndPosition", 0, 0, 0, 0, 0, 0, 0, 0)
@@ -1316,7 +1351,6 @@ local function openEditor(source)
             local layer = pickLayer
             S.picking, pickLayer = false, nil
             local ok, err = pcall(pickAt, px, py)
-            if not ok then  end
             local w = select(2, call(ed, "Wait", 50))
             if w then w.onComplete = function() call(layer, "closeTree") end else call(layer, "closeTree") end
             return true
@@ -1369,8 +1403,55 @@ local function openEditor(source)
         if page < pages then button(addList, "NEXT", lx + 180, by, 160, 44, function() openAddList(page + 1) end) end
         button(addList, "CLOSE", lx + lw - 160, by, 160, 44, closeAddList)
     end
-    button(ed, "ADD WIDGET", SW - 1020, 10, 180, 44, function() if addList then closeAddList() else openAddList() end end)
-    button(ed, "PICK", SW - 820, 10, 180, 44, function() setPicking(true);  end)
+
+    local presetList
+    local function closePresets() if presetList then call(presetList, "closeTree"); presetList = nil end end
+    local function slotGet(n) return (";" .. readDvar(STORE_DVAR)):match(";zmhudp" .. n .. "=([^;]*)") or "" end
+    local function slotSet(n, value)
+        local out, key = {}, "zmhudp" .. n
+        for e in readDvar(STORE_DVAR):gmatch("[^;]+") do
+            if e:match("^([^=]*)=") ~= key then out[#out + 1] = e end
+        end
+        if value ~= "" then out[#out + 1] = key .. "=" .. value end
+        return writeDvar(STORE_DVAR, table.concat(out, ";") .. ";")
+    end
+    local function openPresets(msg)
+        closePresets()
+        closeAddList()
+        local lw = 600
+        local lx, ly = (SW - lw) / 2, 96
+        local h = 60 + 3 * 52 + 76
+        presetList = make("UIElement")
+        call(presetList, "SetAnchorsAndPosition", 0, 0, 0, 0, 0, 0, 0, 0)
+        call(ed, "addElement", presetList)
+        rect(presetList, lx - 16, ly - 16, lw + 32, h, COL.fill, 0.94)
+        local bx = make("UIElement"); place(bx, lx - 16, ly - 16, lw + 32, h); call(presetList, "addElement", bx)
+        frame(bx, lw + 32, h, COL.focus, 1)
+        label(presetList, msg or "HUD LAYOUT PRESETS", lx, ly, lw, 28, 20, COL.on, 0)
+        for n = 1, 3 do
+            local saved = slotGet(n)
+            local y = ly + 44 + (n - 1) * 52
+            label(presetList, "SLOT " .. n .. (saved == "" and "  (EMPTY)" or ""), lx, y + 10, 220, 24, 18, COL.text, 0)
+            button(presetList, "SAVE", lx + 240, y, 160, 44, function()
+                if slotSet(n, serialize(S.offsets or {})) then openPresets("SAVED THE CURRENT LAYOUT TO SLOT " .. n)
+                else openPresets("COULD NOT SAVE SLOT " .. n) end
+            end)
+            if saved ~= "" then
+                button(presetList, "LOAD", lx + 420, y, 160, 44, function()
+                    S.offsets = parse(saved)
+                    storeSet(saved)
+                    pcall(applySaved)
+                    openPresets("LOADED SLOT " .. n)
+                    local w = select(2, call(ed, "Wait", 150))
+                    if w then w.onComplete = function() if S.editor == ed then pcall(buildBoxes) end end end
+                end)
+            end
+        end
+        button(presetList, "CLOSE", lx + lw - 160, ly + 44 + 3 * 52 + 8, 160, 44, closePresets)
+    end
+    button(ed, "PRESETS", SW - 1220, 10, 180, 44, function() if presetList then closePresets() else openPresets() end end)
+    button(ed, "ADD WIDGET", SW - 1020, 10, 180, 44, function() closePresets(); if addList then closeAddList() else openAddList() end end)
+    button(ed, "PICK", SW - 820, 10, 180, 44, function() setPicking(true) end)
     gridButton = button(ed, S.snap ~= false and "GRID ON" or "GRID OFF", SW - 620, 10, 180, 44, function()
         S.snap = S.snap == false
         local t = get(gridButton, "vegaLabel")
@@ -1392,7 +1473,7 @@ local function openEditor(source)
         if t then t.onComplete = function()
             if S.editor ~= ed then return end
             refreshPerks()
-            local ok, err = pcall(buildBoxes); if not ok then  end
+            local ok, err = pcall(buildBoxes)
         end end
     end
 end
@@ -1429,14 +1510,26 @@ end
 local function attachRampageButton(list, controller, after)
     if hudMode() ~= "zm" or get(list, "vegaRampageButton") then return end
     local b, text = pauseButton(controller, "vegaRampageButton", "")
-    local function show(caption) call(text, "setText", caption or ("RAMPAGE INDUCER: " .. (rampageActive() and "ON" or "OFF"))) end
+
+    local function chosen()
+        local pend = rawget(_G, "VegaRampagePending")
+        if type(pend) == "table" then return pend.value == 9100 end
+        return rampageActive()
+    end
+    local function show(caption) call(text, "setText", caption or ("RAMPAGE INDUCER: " .. (chosen() and "ON" or "OFF"))) end
     show()
     call(b, "registerEventHandler", "button_action", function()
-        local turnOn = not rampageActive()
+        local turnOn = not chosen()
         local notify = get(rawget(_G, "Engine"), "NotifyServer")
         local ok, err = false, "Engine.NotifyServer unavailable"
         if type(notify) == "function" then ok, err = pcall(notify, "perk_choice_purchase", turnOn and 9100 or 9101) end
-        show("RAMPAGE INDUCER: TURNING " .. (turnOn and "ON" or "OFF") .. "...")
+        if not ok then
+            show("RAMPAGE INDUCER: COULD NOT SEND")
+            return true
+        end
+
+        rawset(_G, "VegaRampagePending", { value = turnOn and 9100 or 9101, tries = 0 })
+        show()
         return true
     end)
     local function poll()
@@ -1452,6 +1545,29 @@ local function attachRampageButton(list, controller, after)
     local placed = after and pcall(function() b:addElementAfter(after) end)
     if not placed then call(list, "addElement", b) end
     list.vegaRampageButton = b
+end
+local function attachMusicButton(list, controller, after)
+    if hudMode() ~= "zm" or get(list, "vegaMusicButton") then return end
+    local b, text = pauseButton(controller, "vegaMusicButton", "PEEKS F.M. MUSIC")
+    call(b, "registerEventHandler", "button_action", function()
+        local queue = get(rawget(_G, "VegaEnhancements"), "queuePauseSongPicker")
+        local close = get(rawget(_G, "GLOBAL_PANEL"), "closeglobalpanelnow")
+        if type(close) ~= "function" then close = get(rawget(_G, "ACTIONS"), "leaveMenu") end
+        if type(close) == "function" and type(queue) == "function" and queue() then
+            local engine = rawget(_G, "Engine")
+            local paused, unpause = get(engine, "IsPaused"), get(engine, "Unpause")
+            local keyInput = get(rawget(_G, "PauseReason"), "KEY_INPUT")
+            if get(list, "PauseGame") and keyInput ~= nil and type(paused) == "function"
+                and type(unpause) == "function" and paused() then unpause(keyInput) end
+            close()
+        else
+            call(text, "setText", "PEEKS F.M. UNAVAILABLE")
+        end
+        return true
+    end)
+    local placed = after and pcall(function() b:addElementAfter(after) end)
+    if not placed then call(list, "addElement", b) end
+    list.vegaMusicButton = b
 end
 local function attachButton(list, controller)
     local pause = rawget(_G, "VegaPauseMenu")
@@ -1475,12 +1591,159 @@ local function attachButton(list, controller)
     local placed = anchor and pcall(function() b:addElementAfter(anchor) end)
     if not placed then call(list, "addElement", b) end
     list.vegaHudEditButton = b
+    if not get(list, "vegaHudStandalone") then S.listEditButton = b end
     if get(list, "vegaHudStandalone") then
         pcall(function() local nav = list.navigation or {}; nav.down = b; list.navigation = nav end)
     else
         local ok, err = pcall(attachRampageButton, list, controller, b)
-        if not ok then once("rampageErr", "rampage button error: " .. tostring(err)) end
+        local musicOk, musicErr = pcall(attachMusicButton, list, controller, get(list, "vegaRampageButton") or b)
     end
+end
+
+local VTOL_SKIP = { "BlurMask", "WorldBlur", "Darkener", "patterngrid", "LowFuelWarning", "damagecrackoverlay", "missilewarningoverlay",
+    "warningdestruct", "flash", "Overlay", "TextBackerMask", "MeterMask", "compassmask", "bootuptext",
+    "bg", "vignette", "criticaldamagewarning", "black", "white", "LockedByEnemyWarning" }
+local VTOL_FRAMES = { { "StreakHealthBar", "health_backer_image" }, { "KillstreakFuelMeter", "health_backer_image" },
+    { "HealthBar", "health_backer_image" }, { "FuelMeter", "health_backer_image" } }
+local function hudThemeSource(field)
+    return get(get(get(rawget(_G, "_DataSources"), "hud_editor"), "current_theme_bundle"), field)
+end
+local function sourceValue(src)
+    local ok, v = pcall(function() return src:GetValue(0) end)
+    if ok then return v end
+    return nil
+end
+local function toRGB(v)
+    local rgb
+    if type(v) == "number" then rgb = v
+    elseif type(v) == "string" and v ~= "" then
+        local ok, c = pcall(function() return rawget(_G, "Color").HDRColorToTable(v) end)
+        if not ok or type(c) ~= "table" or type(c.r) ~= "number" then return nil end
+        local function byte(x) return math.floor(math.max(0, math.min(1, x)) * 255 + 0.5) end
+        rgb = byte(c.r) * 65536 + byte(c.g) * 256 + byte(c.b)
+    end
+    if type(rgb) ~= "number" or rgb <= 0 or rgb > 0xffffff then return nil end
+    local r, g, b = math.floor(rgb / 65536) % 256, math.floor(rgb / 256) % 256, rgb % 256
+    if r > 220 and g > 220 and b > 220 then return nil end
+    return rgb
+end
+local function profileValue(name)
+    local opts = rawget(_G, "OPTIONS")
+    local fn = get(opts, "getmodespecificprofiledata")
+    if type(fn) ~= "function" then
+        local key = hashOf("08b03778e36f133d")
+        if key ~= nil then pcall(function() fn = opts[key] end) end
+    end
+    if type(fn) ~= "function" then return nil end
+    local ok, v = pcall(fn, 0, name, false, true)
+    if ok then return v end
+    return nil
+end
+local function vtolBundle()
+    local id = profileValue("appliedhudthemeid")
+    local byId = get(rawget(_G, "HUDEDITOR"), "gethudthemebundlebyid")
+    if id == nil or type(byId) ~= "function" then return nil end
+    local ok, b = pcall(byId, id)
+    if ok then return b end
+    return nil
+end
+local function bundleValue(bundle, field)
+    if bundle == nil then return nil end
+    local ok, v = pcall(function() return get(bundle, field) end)
+    if ok then return v end
+    return nil
+end
+local function vtolColor()
+    local bundle = vtolBundle()
+    local hudEd = get(rawget(_G, "_DataSources"), "hud_editor")
+    for _, v in ipairs({ profileValue("themeHueShift"), bundleValue(bundle, "hue_shift_target_color"), bundleValue(bundle, "hud_text_color_override"),
+        sourceValue(get(hudEd, "hue_shift_override")), sourceValue(hudThemeSource("hud_text_color_override")), sourceValue(hudThemeSource("hue_shift_target_color")) }) do
+        local rgb = toRGB(v)
+        if rgb then return rgb end
+    end
+    return 0xa47bff
+end
+local function vtolSoft(rgb)
+    local function mix(c) return math.floor(255 - (255 - c) * 0.5 + 0.5) end
+    return mix(math.floor(rgb / 65536) % 256) * 65536 + mix(math.floor(rgb / 256) % 256) * 256 + mix(rgb % 256)
+end
+local function vtolSkip(id)
+    for _, n in ipairs(VTOL_SKIP) do if isName(id, n) then return true end end
+    return false
+end
+local function vtolTint(e, rgb, textOnly, depth)
+    if depth > 12 then return end
+    for _, c in ipairs(children(e)) do
+        local id = get(c, "id")
+        if not vtolSkip(id) and not get(c, "vegaVtolFrame") then
+            local isText = get(c, "setText") ~= nil
+            if isText or (not textOnly and get(c, "setImage") ~= nil) then call(c, "SetRGB", rgb, 0) end
+            vtolTint(c, rgb, textOnly or (type(id) == "string" and id:find("^instruction") ~= nil), depth + 1)
+        end
+    end
+end
+local function vtolFind(e, wanted, depth)
+    if depth > 8 then return nil end
+    for _, c in ipairs(children(e)) do
+        if isName(get(c, "id"), wanted) then return c end
+        local hit = vtolFind(c, wanted, depth + 1)
+        if hit then return hit end
+    end
+end
+local function vtolFrames(w)
+    local bundle = vtolBundle()
+    local using = sourceValue(get(get(rawget(_G, "_DataSources"), "hud_editor"), "is_using_theme"))
+    local can = bundleValue(bundle, "can_hue_shift")
+    if can == nil then can = sourceValue(hudThemeSource("can_hue_shift")) end
+    local hue = profileValue("themeHueShift") or bundleValue(bundle, "hue_shift_target_color") or sourceValue(get(get(rawget(_G, "_DataSources"), "hud_editor"), "hue_shift_override"))
+    local names = {}
+    for _, f in ipairs(VTOL_FRAMES) do
+        local panel = vtolFind(w, f[1], 0)
+        local img = bundleValue(bundle, f[2])
+        if (type(img) ~= "string" or img == "") and using ~= false then img = sourceValue(hudThemeSource(f[2])) end
+        if panel and type(img) == "string" and img ~= "" then
+            names[#names + 1] = img
+            local frame = get(panel, "vegaVtolFrameEl")
+            if not frame then
+                local first = children(panel)[1]
+                frame = LUI.UIImage.new()
+                frame.vegaVtolFrame = true
+                frame:SetAnchorsAndPosition(0, 0, 0, 0, -14, 14, -8, 8)
+                if first then pcall(function() frame:addElementBefore(first) end) else panel:addElement(frame) end
+                panel.vegaVtolFrameEl = frame
+            end
+            if get(frame, "vegaImg") ~= img then
+                if not pcall(function() frame:setImage(RegisterMaterial(img), 0) end) then pcall(function() frame:setImageByName(img) end) end
+                frame.vegaImg = img
+            end
+            call(frame, "SetAlpha", 0.9, 0)
+            setHue(frame, can, hue)
+        end
+    end
+    local missiles = vtolFind(w, "vtolwarshipmissiles", 0)
+    local old = missiles and get(missiles, "vegaVtolFrameEl")
+    if old then call(old, "SetAlpha", 0, 0) end
+    if #names > 0 then pcall(streamImages, names, w) end
+end
+local function themeVtol(w)
+    if get(w, "vegaVtolThemed") == S then return end
+    w.vegaVtolThemed = S
+    rawset(_G, "VegaVtolHud", w)
+    pcall(function() w:RemoveEventTimer("vegavtoltheme") end)
+    local function apply()
+        if rel(w, "getParent") == nil then return end
+        pcall(vtolFrames, w)
+        pcall(vtolTint, w, vtolSoft(vtolColor()), false, 0)
+    end
+    apply()
+    pcall(function() w:CreateEventTimer("vegavtoltheme", 1000, { immediate = false, callbackFunc = apply }) end)
+end
+local STREAK_HUDS = { "VtolWarshipControls", "SatGunshipBaseControls", "JupGunshipControls", "GunshipControls" }
+local function isVtolHud(name)
+    for _, n in ipairs(STREAK_HUDS) do
+        if (type(name) == "string" and name:lower() == n:lower()) or isName(name, n) or isName(name, n:lower()) then return true end
+    end
+    return false
 end
 local function hook()
     local builder = rawget(_G, "MenuBuilder")
@@ -1491,9 +1754,9 @@ local function hook()
             S.buildHooked = true
             local wrapper = function(name, options, ...)
                 local w = original(name, options, ...)
+                if w ~= nil and isVtolHud(name) then pcall(themeVtol, w) end
                 if S.enabled and w ~= nil and (isName(name, "zmpausemenubuttons") or isName(name, "brpausemenubuttons") or isName(name, "mppausemenubuttons") or isName(name, "sppausemenubuttons")) then
                     local ok, err = pcall(attachButton, w, type(options) == "table" and options.controllerIndex or 0)
-                    if not ok then once("attachErr", "pause button error: " .. tostring(err)) end
                 end
                 return w
             end
@@ -1524,7 +1787,10 @@ local function hook()
                                 local leave = findById(top, "LeaveGameButton", 0)
                                 list = leave and rel(leave, "getParent")
                             end
-                            if not list and tries >= 60 then
+
+                            if not list and tries >= 60 and S.listEditButton and rel(S.listEditButton, "getParent") ~= nil then
+                                found = true
+                            elseif not list and tries >= 60 then
                                 list = menu
                                 menu.vegaHudStandalone = true
                             end
@@ -1552,6 +1818,9 @@ local function tick()
     if not S.enabled then return end
     ticks = ticks + 1
     pcall(hook)
+    local vtolHud = rawget(_G, "VegaVtolHud")
+    if vtolHud and get(vtolHud, "vegaVtolThemed") ~= S and rel(vtolHud, "getParent") ~= nil then pcall(themeVtol, vtolHud) end
+
     if S.editor and (rel(S.editor, "getParent") == nil or (S.editMenu and rel(S.editMenu, "getParent") == nil)) then
         S.editor, S.boxLayer, S.editMenu, S.boxRoot = nil, nil, nil, nil
         S.editing = false
@@ -1562,7 +1831,6 @@ local function tick()
     local modeKey, inMenu = hudMode(), frontend()
     if (modeKey == "zm" or modeKey == "mp") and not inMenu and not S.editor then
         local ok, err = pcall(applySaved)
-        if not ok then once("applyErr", "apply error: " .. tostring(err)) end
     end
     if inMenu then S.zmhud, S.offsets = nil, nil end
     if S.modeKey ~= modeKey then S.modeKey = modeKey; S.zmhud, S.offsets, S.saved = nil, nil, nil end
@@ -1580,12 +1848,10 @@ local function tick()
                     return
                 end
                 local okTick, errTick = pcall(tick)
-                if not okTick then once("tickErr", "HUD layout watcher error: " .. tostring(errTick)) end
             end,
         })
         if okTimer and timer then
             S.tickTimerRoot = r
-            once("layoutWatch", "saved HUD layout event watcher installed")
         end
     end
     if S.tickTimerRoot then return end
@@ -1645,10 +1911,10 @@ local function alive(e)
     if e == nil then return false end
     return method(e, "IsClosed") ~= true and method(e, "getParent") ~= nil
 end
-local function newEl(kind)
+local function newEl(kind, ...)
     local f = get(get(rawget(_G, "LUI"), kind), "new")
     if type(f) ~= "function" then return nil end
-    local ok, e = pcall(f)
+    local ok, e = pcall(f, ...)
     return ok and e or nil
 end
 local function hide(e) method(e, "SetAlpha", 0, 0); method(e, "SetVisible", false) end
@@ -1662,7 +1928,8 @@ local function box(parent, rgb)
     method(parent, "addElement", e)
     return e
 end
-local TEXT_SIZE, BUTTON_H, LIST_W = 24, 51, 512
+local TEXT_SIZE, BUTTON_H, LIST_W = 17, 43, 496
+local LABEL_INSET, PAIR_GAP, ROW_H = 16, 16, 51
 local WHITE, GREY, PURPLE = 0xffffff, 0x7a7a80, 0xa47bff
 local function accent()
     local menu = rawget(_G, "BO7ZMMenuBackground")
@@ -1673,23 +1940,29 @@ local function accent()
     return PURPLE
 end
 local NATIVE_PARTS = { "SecondaryButtonBase", "codhqgenericbuttonbackground", "GamepadPrimaryButton", "lock", "text" }
-local function skin(button)
+local function stylePauseLabel(label, y, width)
+    local font = get(rawget(_G, "FONT_HANDLE"), "PrimaryRegular")
+    if font then method(label, "SetFont", font) end
+    method(label, "SetFontSize", TEXT_SIZE * (tonumber(rawget(_G, "_PT")) or 1))
+    method(label, "SetAlignment", get(get(rawget(_G, "LUI"), "Alignment"), "Left"))
+    method(label, "SetHandleMouse", false)
+    place(label, LABEL_INSET, y, width - LABEL_INSET * 2, TEXT_SIZE + 4)
+end
+local function skin(button, width)
     local sk = get(button, "vegaPauseSkin")
-    if sk then return sk end
+    if sk and sk.width == width then return sk end
     local h = BUTTON_H
     local ok, l, t, r, b = pcall(function() return button:getLocalRect() end)
     if ok and type(t) == "number" and type(b) == "number" and b - t > 10 then h = b - t end
-    sk = { h = h, parts = {} }
-    sk.label = newEl("UIText")
-    if not sk.label then return nil end
-    local font = get(rawget(_G, "FONT_HANDLE"), "PrimaryBold")
-    if font then method(sk.label, "SetFont", font) end
-    method(sk.label, "SetFontSize", TEXT_SIZE * (tonumber(rawget(_G, "_PT")) or 1))
-    method(sk.label, "SetAlignment", get(get(rawget(_G, "LUI"), "Alignment"), "Center"))
-    method(sk.label, "SetHandleMouse", false)
-    place(sk.label, 0, math.floor((h - TEXT_SIZE) / 2) - 6, LIST_W, TEXT_SIZE + 4)
-    method(button, "addElement", sk.label)
-    for i = 1, 10 do sk.parts[i] = box(button, PURPLE) end
+    if not sk then
+        sk = { parts = {} }
+        sk.label = newEl("UIText")
+        if not sk.label then return nil end
+        method(button, "addElement", sk.label)
+        for i = 1, 10 do sk.parts[i] = box(button, PURPLE) end
+    end
+    sk.h, sk.width, sk.text = h, width, nil
+    stylePauseLabel(sk.label, math.floor((h - TEXT_SIZE) / 2) - 4, width)
     button.vegaPauseSkin = sk
     return sk
 end
@@ -1701,10 +1974,6 @@ local function bracketRects(parts, x, w, h)
     for i, r in ipairs(rects) do
         if parts[i] then place(parts[i], x + r[1], r[2], r[3], r[4]) end
     end
-end
-local function layoutBrackets(sk, text)
-    local w = math.min(LIST_W, math.floor(#text * TEXT_SIZE * 0.62) + 36)
-    bracketRects(sk.parts, math.floor((LIST_W - w) / 2), w, sk.h)
 end
 local TAB_NATIVE = { "bg", "secondarytabunfocus", "ButtonFocusGlow" }
 local function findTabs(tabs)
@@ -1771,44 +2040,48 @@ local function paintTab(tab, color)
         method(part, "SetAlpha", (i <= 2 and 0.55 or 1) * (active and 1 or 0.4))
     end
 end
-local function themed(button, text, m)
+local function themed(button, text, m, width)
     local th = get(button, "vegaPauseTheme")
-    if th and th.text == text then return th end
+    if th and th.width == width and th.text == text then return th end
     if th then
         local old = th.e.element
         method(old, "SetAlpha", 0)
         if get(old, "closeTree") ~= nil then method(old, "closeTree") else method(old, "close") end
         if get(old, "RemoveFromParent") ~= nil then method(old, "RemoveFromParent") end
     end
-    local ok, e = pcall(m.styledButton, button, text, 0, 0, "center")
+    local ok, e = pcall(m.styledButton, button, text, 0, 0, "left", false, width, BUTTON_H)
     if not ok or type(e) ~= "table" or not e.element then return nil end
     method(e.element, "SetHandleMouse", false)
     method(e.element, "SetFocusable", false)
     local h = BUTTON_H
     local okR, l, t, r, b = pcall(function() return button:getLocalRect() end)
     if okR and type(t) == "number" and type(b) == "number" and b - t > 10 then h = b - t end
-    place(e.element, math.floor((LIST_W - e.w) / 2), math.floor((h - e.h) / 2), e.w, e.h)
-    th = { e = e, text = text }
+    e.y = math.floor((h - BUTTON_H) / 2)
+    place(e.element, 0, e.y, width, BUTTON_H)
+    local labelY = math.floor((BUTTON_H - TEXT_SIZE) / 2) - 4
+    e.textSize, e.textRect = TEXT_SIZE, { LABEL_INSET, labelY, width - LABEL_INSET * 2, TEXT_SIZE + 4 }
+    stylePauseLabel(e.text, labelY, width)
+    th = { e = e, text = text, width = width }
     button.vegaPauseTheme = th
     return th
 end
-local function paint(button, color)
+local function paint(button, color, width)
     for _, n in ipairs(NATIVE_PARTS) do hide(get(button, n)) end
     local text = tostring(method(get(button, "text"), "getText") or "")
     local m = menuApi()
-    local th = m and themed(button, text, m)
+    local th = m and themed(button, text, m, width)
     if th then
         local disabled = method(button, "IsDisabled") == true
         pcall(m.paintButton, th.e, method(button, "isInFocus") == true, false, nil, true)
         if disabled then method(th.e.text, "SetRGB", GREY) end
         return
     end
-    local sk = skin(button)
+    local sk = skin(button, width)
     if not sk then return end
     if text ~= sk.text then
         sk.text = text
         method(sk.label, "setText", text)
-        layoutBrackets(sk, text)
+        bracketRects(sk.parts, 0, width, sk.h)
     end
     local focused = method(button, "isInFocus") == true
     local disabled = method(button, "IsDisabled") == true
@@ -1822,19 +2095,65 @@ local function paint(button, color)
     end
 end
 local function isButton(e) return get(e, "text") ~= nil and type(get(e, "isInFocus")) == "function" end
+local PAUSE_PAIRS = {
+    { "AchievementsButton", "socialbutton" },
+    { "quittodesktopbutton", "LeaveGameButton" },
+    { "vegaHudEditButton", "vegaRampageButton" },
+}
+local function makePausePair(left, right)
+    if not isButton(left) or not isButton(right) then return end
+    if method(left, "IsVisible") == false or method(right, "IsVisible") == false then return end
+    local leftId, rightId = get(left, "id"), get(right, "id")
+    local matched = false
+    for _, pair in ipairs(PAUSE_PAIRS) do
+        if isName(leftId, pair[1]) and isName(rightId, pair[2]) then matched = true; break end
+    end
+    if not matched then return end
+    local row = newEl("UIHorizontalList", { controllerIndex = get(left, "controllerIndex") or 0 })
+    if not row then return end
+    row.id = tostring(leftId) .. "Row"
+    place(row, 0, 0, LIST_W, ROW_H)
+    method(row, "SetSpacing", PAIR_GAP)
+    if not pcall(function() row:addElementBefore(left) end) or not method(row, "getParent") then return end
+    row.vegaPausePair = { left, right }
+
+    for _, button in ipairs(row.vegaPausePair) do
+        method(button, "RemoveFromParent")
+        method(row, "addElement", button)
+    end
+    return row
+end
+local function paintPausePair(pair, color)
+    local left, right = pair[1], pair[2]
+    local both = method(left, "IsVisible") ~= false and method(right, "IsVisible") ~= false
+    local width = both and (LIST_W - PAIR_GAP) / 2 or LIST_W
+    if pair.width ~= width then
+        place(left, 0, 0, width, ROW_H)
+        place(right, both and width + PAIR_GAP or 0, 0, width, ROW_H)
+        pair.width = width
+    end
+    paint(left, color, width)
+    paint(right, color, width)
+    return method(left, "IsVisible") ~= false or method(right, "IsVisible") ~= false
+end
 local function styleList(list, color)
     local total, n = 0, 0
     local child = method(list, "getFirstChild")
     while child ~= nil and n < 40 do
         n = n + 1
-        if isButton(child) then
-            paint(child, color)
+        child = makePausePair(child, method(child, "getNextSibling")) or child
+        local pair = get(child, "vegaPausePair")
+        local visible
+        if pair then
+            visible = paintPausePair(pair, color)
+        elseif isButton(child) then
+            paint(child, color, LIST_W)
         elseif get(child, "setText") ~= nil and not get(child, "vegaCentered") then
             child.vegaCentered = true
             method(child, "SetAlignment", get(get(rawget(_G, "LUI"), "Alignment"), "Center"))
         end
         local ok, l, t, r, b = pcall(function() return child:getLocalRect() end)
-        local visible = method(child, "IsVisible")
+        if visible == nil then visible = method(child, "IsVisible") end
         if ok and type(t) == "number" and type(b) == "number" and visible ~= false then total = total + (b - t) + 10 end
         child = method(child, "getNextSibling")
     end
@@ -1910,7 +2229,8 @@ local function stylePage(st, page)
     for _, b in ipairs(st.pageButtons) do if alive(b.holder) then paintPageButton(b, m) end end
     for _, block in ipairs(st.pageBlocks or {}) do hide(block) end
 end
-local BASE_HIDE = { "background", "kbmarrow", "challengescontainer", "helperbar" }
+
+local BASE_HIDE = { "background", "kbmarrow", "challengescontainer", "helperbar", "MouseButtonArea" }
 local NAV_HIDE = { "Label", "line", "glitch", "subheaderbacker", "subheaderbackerdividerline", "playerdetailsavailability",
     "globalpaneleventbutton", "LobbyTokensButton" }
 local PAGE_SHIFT = -595
@@ -1925,6 +2245,7 @@ end
 local function apply(st, onPause)
     local color = accent()
     for _, n in ipairs(BASE_HIDE) do hide(get(st.base, n)) end
+    method(get(st.base, "MouseButtonArea"), "SetHandleMouse", false)
     if onPause then
         for _, n in ipairs(NAV_HIDE) do hide(get(st.nav, n)) end
         local height = styleList(st.list, color)

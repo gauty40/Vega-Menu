@@ -6,8 +6,7 @@
 
 autoexec storage_init()
 {
-    setdvar( @"vega_storage_hint", "" );
-    setdvar( @"vega_storage_state", "starting" );
+    level.vs_notice_texts = [ "BANK: Not enough stored Essence", "BANK: Withdrew 1000 Essence", "BANK: Full", "BANK: You need 1000 Essence", "BANK: Deposited 1000 Essence", "LOCKER: Retrieve the stored weapon first", "LOCKER: Keep another primary weapon before storing", "LOCKER: Special and melee weapons cannot be stored", "LOCKER: Weapon stored for a later match", "LOCKER: Empty", "LOCKER: Invalid saved weapon; nothing changed", "LOCKER: Weapon unavailable on this map", "LOCKER: You already carry this weapon", "LOCKER: Hold a primary weapon to replace", "LOCKER: Retrieval cancelled; weapon remains stored", "LOCKER: Could not give weapon; still stored", "LOCKER: Weapon retrieved", "BANK: Deposited 5000 Essence", "BANK: You need 5000 Essence" ];
     level thread storage_run();
 }
 function storage_run()
@@ -15,7 +14,6 @@ function storage_run()
     level endon( #"game_ended" );
     level utility::flag_wait_all( "StartGameTypeCallbackFinished", "zombie_perks_init_complete" );
     if ( !level.zombie_perks_in_use ) return;
-    storage_state( "ready" );
     nengine_store_load( "vega_storage", "accounts" );
     level.vs_stations = [];
 
@@ -32,29 +30,14 @@ function storage_run()
         }
         if ( isdefined( level.vs_origin ) )
         {
-            if ( !istrue( level.ve_bank ) && !istrue( level.ve_locker ) ) storage_state( "options off" );
             if ( istrue( level.ve_bank ) && !isdefined( level.vs_stations[0] ) ) storage_place( 0 );
             if ( istrue( level.ve_locker ) && !isdefined( level.vs_stations[1] ) ) storage_place( 1 );
-            if ( istrue( level.ve_bank ) && istrue( level.ve_locker ) && isdefined( level.vs_stations[0] ) && isdefined( level.vs_stations[1] ) ) storage_state( "both spawned" );
             if ( isdefined( level.vs_stations[0] ) )
             { if ( istrue( level.ve_bank ) ) level.vs_stations[0] show(); else level.vs_stations[0] hide(); }
             if ( isdefined( level.vs_stations[1] ) )
             { if ( istrue( level.ve_locker ) ) level.vs_stations[1] show(); else level.vs_stations[1] hide(); }
         }
-        else storage_state( "waiting for player" );
         wait 1;
-    }
-}
-function storage_state( text )
-{
-    level.vs_state = text;
-    setdvar( @"vega_storage_state", text );
-    if ( !isdefined( level.players ) ) return;
-    foreach ( player in level.players )
-    {
-        if ( !isdefined( player ) || !isplayer( player ) || player.vs_state == text ) continue;
-        player.vs_state = text;
-        player setclientdvar( @"vega_storage_state", text );
     }
 }
 function storage_place( index )
@@ -65,7 +48,7 @@ function storage_place( index )
             if ( isdefined( arsenal.mdl_arsenal ) && isdefined( arsenal.mdl_arsenal.model ) )
             { level.vs_model = arsenal.mdl_arsenal.model; break; }
     if ( !isdefined( level.vs_model ) ) level.vs_model = level.gamemodebundle.arsenalmodel;
-    if ( !isdefined( level.vs_model ) ) { storage_state( "model unavailable" ); return; }
+    if ( !isdefined( level.vs_model ) ) return;
     level.vs_candidate = level.vs_origin + anglestoforward( (0, level.vs_angles[1], 0) ) * 140 + anglestoforward( (0, level.vs_angles[1] + 90, 0) ) * (index == 0 ? -100 : 100);
     level.vs_pos = utility::drop_to_ground( level.vs_candidate + (0,0,50), 200 ) ?? level.vs_candidate;
     level.vs_stations[index] = spawn( "script_model", level.vs_pos );
@@ -117,18 +100,12 @@ function storage_place( index )
         level.vs_stations[index].angles = index == 0 ? (0, -90, 0) : (0, -168, 0);
     }
     level.vs_stations[index] setmodel( level.vs_model );
-    storage_state( index == 0 ? "bank spawned" : "locker spawned" );
-}
-function storage_publish( text )
-{
-    if ( isdefined( self.vs_last_hint ) && self.vs_last_hint == text ) return;
-    self.vs_last_hint = text;
-    if ( self ishost() || self == level.players[0] ) setdvar( @"vega_storage_hint", text );
-    self setclientdvar( @"vega_storage_hint", text );
 }
 function storage_notice( text )
 {
-    self.vs_notice = text;
+    self.vs_notice = 0;
+    foreach ( index, known in level.vs_notice_texts )
+        if ( known == text ) self.vs_notice = index;
     self.vs_notice_until = gettime() + 4000;
 }
 function storage_player()
@@ -144,54 +121,92 @@ function storage_player()
     while ( true )
     {
         wait 0.1;
-        self.vs_pressed = self usebuttonpressed() && !istrue( self.vs_was_use );
-        self.vs_was_use = self usebuttonpressed();
+        held = self usebuttonpressed();
+        self.vs_pressed = held && !istrue( self.vs_was_use );
+        self.vs_was_use = held;
         self.vs_station = -1;
         if ( isalive( self ) && !istrue( self.inlaststand ) )
         {
             if ( istrue( level.ve_bank ) && isdefined( level.vs_stations[0] ) && distance(self.origin, level.vs_stations[0].origin) < 100 ) self.vs_station = 0;
             if ( istrue( level.ve_locker ) && isdefined( level.vs_stations[1] ) && distance(self.origin, level.vs_stations[1].origin) < 100 ) self.vs_station = 1;
         }
-        if ( self.vs_station >= 0 && self.vs_pressed && gettime() >= (self.vs_next ?? 0) && !istrue(self.slot_open) )
+
+        if ( self.vs_station == 0 && !istrue( self.slot_open ) )
+        {
+            if ( held && self adsbuttonpressed() )
+            {
+                if ( self.vs_pressed ) self storage_bank( 1, 1000 );
+                self.vs_hold = -1;
+            }
+            else if ( held )
+            {
+                if ( self.vs_pressed ) { self.vs_hold = 0; self.vs_held_dep = 0; }
+                if ( ( self.vs_hold ?? -1 ) >= 0 )
+                {
+                    self.vs_hold++;
+                    if ( self.vs_hold >= 8 && ( self.vs_hold - 8 ) % 5 == 0 )
+                    {
+                        self storage_bank( 0, 5000 );
+                        self.vs_held_dep = 1;
+                    }
+                }
+            }
+            else
+            {
+                if ( ( self.vs_hold ?? -1 ) >= 0 && !istrue( self.vs_held_dep ) ) self storage_bank( 0, 1000 );
+                self.vs_hold = -1;
+            }
+        }
+        else self.vs_hold = -1;
+        if ( self.vs_station == 1 && self.vs_pressed && gettime() >= (self.vs_next ?? 0) && !istrue(self.slot_open) )
         {
             self.vs_next = gettime() + 1000;
-            if ( self.vs_station == 0 ) self storage_bank();
-            else self storage_locker();
+            self storage_locker();
         }
-        if ( gettime() < (self.vs_notice_until ?? 0) ) self storage_publish( self.vs_notice );
-        else if ( self.vs_station == 0 ) self storage_publish( "BANK: " + self.vs_balance + " / 250000 | Interact: deposit 1000 | Aim + Interact: withdraw 1000" );
-        else if ( self.vs_station == 1 ) self storage_publish( "WEAPON LOCKER: " + (self.vs_saved == "" ? "EMPTY" : "OCCUPIED") + " | Interact: store | Aim + Interact: retrieve" );
-        else self storage_publish( "" );
+        if ( gettime() < (self.vs_notice_until ?? 0) ) self.vs_omni = 6 + 16 * self.vs_notice;
+        else if ( self.vs_station == 0 ) self.vs_omni = 3 + 16 * self.vs_balance;
+        else if ( self.vs_station == 1 ) self.vs_omni = self.vs_saved == "" ? 4 : 5;
+        else self.vs_omni = 0;
+
+        if ( !( self.vs_saved === self.vs_pub_last ) )
+        {
+            self.vs_pub_last = self.vs_saved;
+            self.vs_pub_name = "";
+            if ( self.vs_saved != "" ) self.vs_pub_name = strtok( strtok( self.vs_saved, "|" )[ 0 ], "+" )[ 0 ];
+            if ( self ishost() || level.players.size == 1 ) setdvar( @"vega_locker_weapon", self.vs_pub_name );
+            else self setclientdvar( @"vega_locker_weapon", self.vs_pub_name );
+        }
     }
 }
-function storage_bank()
+
+function storage_bank( withdraw, amount )
 {
-    if ( self adsbuttonpressed() )
+    if ( withdraw )
     {
-        if ( self.vs_balance < 1000 ) { self storage_notice("BANK: Not enough stored Essence"); return; }
-        self.vs_balance -= 1000;
+        if ( self.vs_balance < amount ) { self storage_notice("BANK: Not enough stored Essence"); return; }
+        self.vs_balance -= amount;
         nengine_store_set("vega_storage", self.vs_key + "_bank", "" + self.vs_balance);
         nengine_store_save("vega_storage", "accounts");
-        self currency::add_currency_amount(#"essence", 1000, #"vega_bank");
-        self storage_notice("BANK: Withdrew 1000 Essence");
+        self currency::add_currency_amount(#"essence", amount, #"vega_bank");
+        self storage_notice("BANK: Withdrew " + amount + " Essence");
     }
     else
     {
-        if ( self.vs_balance >= 250000 ) { self storage_notice("BANK: Full"); return; }
-        if ( !self currency::attempt_purchase(#"essence",1000,1,undefined,#"perk") ) { self storage_notice("BANK: You need 1000 Essence"); return; }
-        self.vs_balance += 1000;
+        if ( self.vs_balance + amount > 250000 ) { self storage_notice("BANK: Full"); return; }
+        if ( !self currency::attempt_purchase(#"essence",amount,1,undefined,#"perk") ) { self storage_notice("BANK: You need " + amount + " Essence"); return; }
+        self.vs_balance += amount;
         nengine_store_set("vega_storage", self.vs_key + "_bank", "" + self.vs_balance);
         nengine_store_save("vega_storage", "accounts");
-        self storage_notice("BANK: Deposited 1000 Essence");
+        self storage_notice("BANK: Deposited " + amount + " Essence");
     }
 }
 function storage_locker()
 {
     if ( self adsbuttonpressed() ) { self storage_retrieve(); return; }
     if ( self.vs_saved != "" ) { self storage_notice("LOCKER: Retrieve the stored weapon first"); return; }
-    self.vs_guns = self getweaponslistprimaries();
+    self.vs_count = self storage_real_guns();
     self.vs_gun = self getcurrentweapon();
-    if ( self.vs_guns.size < 2 || !arraycontains(self.vs_guns,self.vs_gun) || isnullweapon(self.vs_gun) )
+    if ( self.vs_count < 2 || !arraycontains(self.vs_real,self.vs_gun) )
     { self storage_notice("LOCKER: Keep another primary weapon before storing"); return; }
     self.vs_rarity = self item_weapon::function_fb81bd2fe070faa6(self.vs_gun) ?? 0;
     if ( self.vs_rarity > 5 || istrue(self.vs_gun.ismeleeweapon) || istrue(self.vs_gun.ismelee) ) { self storage_notice("LOCKER: Special and melee weapons cannot be stored"); return; }
@@ -205,8 +220,19 @@ function storage_locker()
     nengine_store_set("vega_storage",self.vs_key + "_wstock","" + self getweaponammostock(self.vs_gun));
     nengine_store_save("vega_storage","accounts");
     self takeweapon(self.vs_gun);
-    foreach ( gun in self.vs_guns ) if ( gun != self.vs_gun ) { self switchtoweaponimmediate(gun); break; }
+    foreach ( gun in self.vs_real ) if ( gun != self.vs_gun ) { self switchtoweaponimmediate(gun); break; }
     self storage_notice("LOCKER: Weapon stored for a later match");
+}
+function storage_real_guns()
+{
+    self.vs_real = [];
+    foreach ( gun in self getweaponslistprimaries() )
+    {
+        if ( !isdefined(gun) || isnullweapon(gun) ) continue;
+        if ( istrue(gun.ismeleeweapon) || istrue(gun.ismelee) ) continue;
+        self.vs_real[self.vs_real.size] = gun;
+    }
+    return self.vs_real.size;
 }
 function storage_num( key, fallback )
 {
@@ -227,16 +253,27 @@ function storage_retrieve()
     self.vs_restore = makeweaponfromstring(self.vs_parts[0]);
     if ( !isdefined(self.vs_restore) || isnullweapon(self.vs_restore) ) { self storage_notice("LOCKER: Weapon unavailable on this map"); return; }
     if ( self hasweapon(self.vs_restore) ) { self storage_notice("LOCKER: You already carry this weapon"); return; }
-    self.vs_replace = self getcurrentweapon();
-    self.vs_guns = self getweaponslistprimaries();
-    if ( self.vs_guns.size >= 2 && !arraycontains(self.vs_guns,self.vs_replace) ) { self storage_notice("LOCKER: Hold a primary weapon to replace"); return; }
+    self.vs_count = self storage_real_guns();
+    self.vs_replace = undefined;
+    self.vs_inventory = self getweaponslistprimaries();
+    self.vs_capacity = self item_weapon::function_21fb8b54da9c5825();
+    if ( self.vs_inventory.size >= self.vs_capacity )
+    {
+        self.vs_held = self getcurrentweapon();
+        if ( arraycontains(self.vs_real,self.vs_held) ) self.vs_replace = self.vs_held;
+        else if ( self.vs_real.size > 0 ) self.vs_replace = self.vs_real[0];
+    }
     self loadweaponsforplayer([self.vs_restore],1);
     self.vs_wait = 0;
     while ( !self hasloadedviewweapons([self.vs_restore]) && self.vs_wait < 50 ) { wait 0.1; self.vs_wait++; }
     if ( !self hasloadedviewweapons([self.vs_restore]) || !isalive(self) || istrue(self.inlaststand) ) { self storage_notice("LOCKER: Retrieval cancelled; weapon remains stored"); return; }
+    if ( isdefined(self.vs_replace) )
+    {
+        self.vs_dropped = self item_weapon::items_weapon_removeweapon( { #dontgivefists:1, #weapon:self.vs_replace } );
+        if ( !isdefined(self.vs_dropped) ) { self storage_notice("LOCKER: Retrieval cancelled; weapon remains stored"); return; }
+    }
     self giveweapon(self.vs_restore);
     if ( !self hasweapon(self.vs_restore) ) { self storage_notice("LOCKER: Could not give weapon; still stored"); return; }
-    if ( self.vs_guns.size >= 2 ) self takeweapon(self.vs_replace);
     self switchtoweaponimmediate(self.vs_restore);
     self pack_a_punch::set_pap_level(self.vs_restore,int(self.vs_parts[2]),1);
     self item_weapon::function_40e1cbd0e1f47d1a(self.vs_restore,int(self.vs_parts[1]),1);

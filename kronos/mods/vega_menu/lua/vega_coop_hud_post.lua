@@ -6,6 +6,7 @@ local function get(o,k)
         ok,v=pcall(function() return o[hash(k)] end)
         if ok then return v end
     end
+    return nil
 end
 local function find(e,depth)
     if not e or depth>16 then return end
@@ -20,6 +21,9 @@ local function find(e,depth)
     end
 end
 local ticks=0
+local lastRoot, lastWidget, lastGrid, lastList
+local lastValues={}
+local hadTeammates=false
 local function tick()
     ticks=ticks+1
     if ticks%30~=0 then return true end
@@ -30,11 +34,19 @@ local function tick()
         local provider=rawget(_G,"__kronosTeam")
         if type(provider)~="function" then return end
         local others=provider()
-        if not others or #others==0 then return end
+        if not others or (#others==0 and not hadTeammates) then return end
         local list=DataSources.inGame.player.teamList
-        local widget=find(LUI.GetRoot(),0)
+        local root=LUI.GetRoot()
+        if root~=lastRoot then lastRoot, lastWidget, lastGrid, lastList, lastValues=root,nil,nil,nil,{} end
+        local widget=lastWidget
+        local repair=ticks%120==0
+        if not widget or repair or type(get(widget,"RebuildSquadWidgetData"))~="function" then
+            local found=find(root,0)
+            if found~=widget then lastGrid, lastValues=nil,{} end
+            widget, lastWidget=found,found
+        end
         if not list or not widget then return end
-        local grid=get(widget,"BRTeamHealthBarList")
+        local grid=get(widget,"BRTeamHealthBarList") or (not repair and lastGrid)
         if not grid then
             local c=widget:getFirstChild()
             while c do
@@ -42,14 +54,18 @@ local function tick()
                 c=c:getNextSibling()
             end
         end
+        local changed=grid~=lastGrid or list~=lastList
+        if changed then lastValues={} end
         for i=1,3 do
             local item=list:GetDataSourceAtIndex(i-1,0)
             local o=others[i]
-            item.gamerTag:SetValue(0,o and o.name or "")
-            item.squadIndex:SetValue(0,o and o.slot or -1)
-            if item.clientNum then item.clientNum:SetValue(0,o and o.client or -1) end
+            local name,slot,client=o and o.name or "",o and o.slot or -1,o and o.client or -1
+            if lastValues[i*3-2]~=name then item.gamerTag:SetValue(0,name); lastValues[i*3-2]=name; changed=true end
+            if lastValues[i*3-1]~=slot then item.squadIndex:SetValue(0,slot); lastValues[i*3-1]=slot; changed=true end
+            if item.clientNum and lastValues[i*3]~=client then item.clientNum:SetValue(0,client); lastValues[i*3]=client; changed=true end
         end
-        if grid and widget._maxNumGridWidgets~=3 then
+        if not changed and not repair then return end
+        if grid and #others>0 and (grid~=lastGrid or widget._maxNumGridWidgets~=3) then
             widget._maxNumGridWidgets=3
             grid:SetNumChildren(3,{shouldRemoveExcessChildren=true})
             grid:RefreshContent()
@@ -58,7 +74,8 @@ local function tick()
         widget._applicableDataSource=list
         widget._maxValidDataSourcePaths=math.max(3,widget._maxValidDataSourcePaths or 0)
         widget:RebuildSquadWidgetData()
-        if grid then
+        lastGrid, lastList, hadTeammates=grid,list,#others>0
+        if grid and hadTeammates then
             local rows=grid:GetBuiltChildren()
             for _,row in pairs(rows or {}) do
                 row:SetVisible(true)
