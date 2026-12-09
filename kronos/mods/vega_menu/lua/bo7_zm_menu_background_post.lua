@@ -336,6 +336,11 @@ function S.coverScreen(e)
     local y = math.floor(((1920 + 2 * x) * 9 / 16 - 1080) / 2)
     call(e, "SetAnchorsAndPosition", 0, 1, 0, 1, -x, 1920 + x, -y, 1080 + y)
 end
+local function dispose(e)
+    if e == nil then return end
+    pcall(call, e, "closeTree")
+    pcall(call, e, "RemoveFromParent")
+end
 local function newEl(kind)
     local f = get(get(rawget(_G, "LUI"), kind), "new")
     if type(f) ~= "function" then error("LUI." .. kind .. " unavailable", 0) end
@@ -661,7 +666,7 @@ BUTTON_STYLES.bo3 = { label = "BLACK OPS III", order = 11, paint = function(e, s
     if old and (old.name ~= name or old.width ~= e.w or old.plateW ~= plateW or old.height ~= s.h) then
         for _, part in ipairs(old) do
             pcall(call, part, "SetAlpha", 0)
-            pcall(call, part, "close")
+            dispose(part)
         end
         e.parts.bo3 = nil
     end
@@ -695,7 +700,7 @@ BUTTON_STYLES.bo3 = { label = "BLACK OPS III", order = 11, paint = function(e, s
         return list
     end)
     if not okParts then
-        for _, part in ipairs(building or {}) do pcall(call, part, "close") end
+        for _, part in ipairs(building or {}) do dispose(part) end
         error(p, 0)
     end
     local f = s.focused
@@ -811,13 +816,13 @@ do
     end
 
     local function paintHudFrame(e, s, shared, image, overlay)
-        local cached = e.parts.native_hud
+        local cached = e.parts.hud
         if cached and cached.builder ~= shared.buildHudFrame then
             for _, part in ipairs(cached) do
                 pcall(call, part, "SetAlpha", 0)
-                pcall(call, part, "close")
+                dispose(part)
             end
-            e.parts.native_hud = nil
+            e.parts.hud = nil
         end
         local parts = s.parts(function(_, w, h)
             local built = shared.buildHudFrame(e.element, w, h, 4, e.anchor or e.text)
@@ -836,7 +841,19 @@ do
     end
 
     BUTTON_STYLES.native_hud = { label = "NATIVE HUD", order = 12, paint = function(e, s)
-        local resolved, bundle, _, _, ctrl = pcall(hudLook, e)
+        local millis = get(rawget(_G, "Engine"), "GetMilliseconds")
+        local now = type(millis) == "function" and safe(millis)() or 0
+        local lookKey = tostring(e.hudThemeOverride) .. "|" .. tostring(e.hudThemeBundle)
+        S.hudLookCache = S.hudLookCache or {}
+        local hit = S.hudLookCache[lookKey]
+        local resolved, bundle, ctrl
+        if hit and type(now) == "number" and now - hit.t < 1000 then
+            resolved, bundle, ctrl = true, hit.bundle, hit.ctrl
+        else
+            local okL, b, _, _, c = pcall(hudLook, e)
+            resolved, bundle, ctrl = okL, b, c
+            if okL then S.hudLookCache[lookKey] = { t = type(now) == "number" and now or 0, bundle = b, ctrl = c } end
+        end
         local shared = rawget(_G, "VegaEnhancements")
         local painted = false
         if resolved and type(shared) == "table" and shared.enabled and type(shared.hudFrameAsset) == "function"
@@ -852,8 +869,7 @@ do
         local ok = true
         if not painted then
 
-            local key = e.styleId or "native_hud"
-            for _, part in ipairs(e.parts[key] or {}) do pcall(call, part, "SetAlpha", 0); pcall(function() part._vegaHudValues = nil end) end
+            for _, part in ipairs(e.parts.hud or {}) do pcall(call, part, "SetAlpha", 0); pcall(function() part._vegaHudValues = nil end) end
             ok = pcall(BUTTON_STYLES.vega.paint, e, s)
         end
         return ok
@@ -1043,25 +1059,27 @@ local function paintButton(e, focused, on, colorOverride, cheap, forceId)
     if (cheap or hudLike) and e.paintSig == sig
         and not (BUTTON_STYLES[id] and BUTTON_STYLES[id].animated) then return end
     e.paintSig = sig
-    if e.styleId ~= id then
+    local partKey = hudLike and "hud" or id
+    if e.styleId ~= id and hudLike and e.styleHud then
+        e.styleId = id
+    elseif e.styleId ~= id then
         if e.bo3Resized then
             pcall(place, e.element, e.x, e.y, e.w, h)
             e.bo3Resized = nil
         end
         call(e.fill, "SetAlpha", 0); call(e.bar, "SetAlpha", 0); call(e.glow, "SetAlpha", 0)
         for _, edge in ipairs(e.frame) do call(edge, "SetAlpha", 0) end
-        for _, list in pairs(e.parts or {}) do for _, part in ipairs(list) do call(part, "SetAlpha", 0); call(part, "close") end end
+        for _, list in pairs(e.parts or {}) do for _, part in ipairs(list) do call(part, "SetAlpha", 0); dispose(part) end end
         e.parts = {}
-        e.styleId = id
+        e.styleId, e.styleHud = id, hudLike
     end
     e.parts = e.parts or {}
     local ok, painted = pcall(BUTTON_STYLES[id].paint, e, { focused = focused, on = on, color = color, colors = COLORS, h = h,
         parts = function(build)
-            if not e.parts[id] then e.parts[id] = build(e.element, e.w, h) or {} end
-            return e.parts[id]
+            if not e.parts[partKey] then e.parts[partKey] = build(e.element, e.w, h) or {} end
+            return e.parts[partKey]
         end })
     if hudLike and (not ok or painted == false) then
-        e.paintSig = nil
         return false
     elseif not ok and id == "bo3" then
         e.paintSig = nil
@@ -1134,8 +1152,8 @@ local function glowProxy(e)
     }
 end
 local function dropPanel(tile, e)
-    for _, list in pairs(e.parts or {}) do for _, part in ipairs(list) do call(part, "SetAlpha", 0); call(part, "close") end end
-    call(e.element, "close")
+    for _, list in pairs(e.parts or {}) do for _, part in ipairs(list) do call(part, "SetAlpha", 0); dispose(part) end end
+    dispose(e.element)
     for _, t in ipairs(e.texts()) do nativeText(t) end
     if not e.header then nativeLook(tile, e.button, true) end
     S.tilePanels[tile] = nil
@@ -1801,12 +1819,12 @@ local function styleChallenges(container)
         child = call(child, "getNextSibling")
     end
     if id == "vega" then
-        if e then call(e.element, "close") end
+        if e then dispose(e.element) end
         call(native, "SetAlpha", 1, 0)
         return
     end
     local rectKey = string.format("%d,%d,%d,%d", x, y, x2, y2)
-    if e and e.rectKey ~= rectKey then call(e.element, "close"); e = nil end
+    if e and e.rectKey ~= rectKey then dispose(e.element); e = nil end
     if not e then
         local w, h = math.floor(x2 - x), math.floor(y2 - y)
         local layer = newEl("UIElement")
@@ -2550,7 +2568,7 @@ local function restyle(menu, controller)
             call(editor, "SetAlpha", 0)
             call(editor, "closeTree")
             call(editor, "RemoveFromParent")
-            for _, o in ipairs(groupBoxes) do call(o, "SetAlpha", 0); call(o, "close") end
+            for _, o in ipairs(groupBoxes) do call(o, "SetAlpha", 0); dispose(o) end
             call(dragLayer, "SetAlpha", 0)
             call(dragLayer, "closeTree")
             call(dragLayer, "RemoveFromParent")
@@ -3105,7 +3123,7 @@ local function restyle(menu, controller)
     end
     buildButtons = function()
         closeFlyouts()
-        for _, e in ipairs(all) do call(e.element, "SetAlpha", 0); call(e.element, "close") end
+        for _, e in ipairs(all) do call(e.element, "SetAlpha", 0); dispose(e.element) end
         all, buttons, movable, focused = {}, {}, {}, nil
         local count = tonumber(call(tabs, "GetTabsCount")) or 0
         local function widthOf(name) return math.floor(#name * LAYOUT.textSize * 0.62) + 36 end
@@ -3423,6 +3441,34 @@ local function restyle(menu, controller)
                             if target and alive(target.element) then focusOn(target.element, nil, controller) end
                         end, column)
                     end
+                end
+            end
+            if ticks % 5 == 3 and okStack and topName ~= nil and isName(topName, "ZMMainMenu") then
+                local fm = get(rawget(_G, "LUI"), "FocusManager")
+                local isFocused, inStack = get(fm, "IsFocusedElement"), get(fm, "IsInFocusStack")
+                local lost = false
+                local kbm = get(rawget(_G, "LUI"), "IsLastInputKeyboardMouse")
+                local okK, usingMouse = false, false
+                if type(kbm) == "function" then okK, usingMouse = pcall(kbm, controller) end
+                if not (okK and usingMouse == true) and type(isFocused) == "function" and type(inStack) == "function" and not S.editing and current() == 0
+                    and not get(rawget(_G, "VegaEnhancements"), "panel") and not get(rawget(_G, "VegaModsMenu"), "panel") then
+                    local function has(el)
+                        if el == nil then return false end
+                        local okA, a = pcall(isFocused, el)
+                        local okB, b = pcall(inStack, el)
+                        return (okA and a == true) or (okB and b == true)
+                    end
+                    lost = not (has(partyEl) or has(challengesEl))
+                    if lost then for _, e in ipairs(all) do if has(e.element) then lost = false; break end end end
+                    if lost then for _, e in ipairs(inviteParts) do if has(e.element) then lost = false; break end end end
+                end
+                if lost and S.focusLost then
+                    local target = S.returnFocus
+                    if not (target and alive(target.element)) then target = buttons[1] end
+                    if target and alive(target.element) then focusOn(target.element, nil, controller) end
+                    S.focusLost = false
+                else
+                    S.focusLost = lost
                 end
             end
             if ticks % 5 == 0 then stylePanels(partyEl, "namergb"); stylePanels(gums, "gumrgb") end
