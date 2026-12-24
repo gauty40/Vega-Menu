@@ -16,6 +16,9 @@
 #using scripts\mp\wallbuy_armor;
 #using scripts\mp\zm\systems\zm_quest;
 #using scripts\mp\common\killstreaks\killstreaks;
+#using scripts\mp\common\killstreaks\killstreakdeploy;
+#using scripts\common\trace;
+#using scripts\common\scene;
 
 #using scripts\mp\common\killstreaks\napalm_strike_shared;
 
@@ -32,6 +35,11 @@
 #using scripts\mp\outofbounds;
 #using scripts\mp\objidpoolmanager;
 #using scripts\mp\common\utility\killstreak_utility;
+#using scripts\common\ai\aitypes\shared\zombie\zombie_utils;
+#using scripts\mp\zm\systems\zone_manager;
+#using scripts\mp\zm\systems\time_travel_timewarps;
+#using scripts\mp\common\utility\game_utility;
+#using scripts\mp\operator;
 #namespace zm_vega_enhancements;
 
 autoexec enhancements_init()
@@ -42,8 +50,10 @@ autoexec enhancements_init()
     setdvar( @"scr_damage_numbers_active", 1 );
     setdvar( @"vega_peekfm_status", "0|" );
     setdvar( @"vega_peekfm_picker", "0" );
+    setdvarifuninitialized( @"vega_ks_dmg", 100 );
     enhancements_load_mask();
     enhancements_force_tier();
+    nengine_store_load( "vega_enh", "lists" );
     enhancements_classic_pap();
     level thread enhancements_ks_unlock();
     level thread enhancements_ks_craft_bootstrap();
@@ -53,32 +63,25 @@ autoexec enhancements_init()
 
 function enhancements_classic_pap()
 {
-    level.ve_pap_fix = "off";
     if ( !istrue( level.ve_classic_pap ) ) return;
 
     level.ve_pap_seed = nengine_store_get( "vega_enh", "pap_bundle" );
-    level.ve_pap_src = "mayhem";
     if ( !isdefined( level.ve_pap_seed ) || !isstring( level.ve_pap_seed ) || level.ve_pap_seed == ""
         || !isdefined( getscriptbundle( "packapunch:" + level.ve_pap_seed ) ) )
     {
         level.ve_pap_seed = "packapunch_sat_zm";
-        level.ve_pap_src = "classic";
     }
     if ( !isdefined( getscriptbundle( "packapunch:" + level.ve_pap_seed ) ) )
     {
-        level.ve_pap_fix = "notonmap";
         return;
     }
     level.str_pap_bundle_override = level.ve_pap_seed;
-    level.ve_pap_fix = "set:" + level.ve_pap_src;
 }
 
 function enhancements_gold_walls()
 {
     level endon( #"game_ended" );
-    level.ve_wg = "off";
     if ( !istrue( level.ve_gold_armor ) || ( level.zm_relic_power_total ?? 0 ) >= 3 ) return;
-    level.ve_wg = "nowalls";
     level.ve_wg_waits = 0;
     level.ve_walls = [];
 
@@ -107,7 +110,6 @@ function enhancements_gold_walls()
             if ( !isdefined( w ) || w getscriptablepartstate( "wallbuy" ) === level.ve_wg_want ) continue;
             w setscriptablepartstate( "wallbuy", level.ve_wg_want );
         }
-        level.ve_wg = level.ve_wg_want + level.ve_walls.size;
         wait 1;
     }
 }
@@ -115,13 +117,12 @@ function enhancements_gold_walls()
 function enhancements_armor_hint_hook()
 {
     level.ve_hint_stock = utility::getsharedfunc( #"wallbuy_armor", #"hash_eb2053cea864e5ab" );
-    if ( !isdefined( level.ve_hint_stock ) ) { level.ve_gh = "nostock"; return; }
+    if ( !isdefined( level.ve_hint_stock ) ) return;
     foreach ( w in level.ve_walls )
     {
         if ( !isdefined( w ) ) continue;
         w interaction::set_interact_hint_callback( &enhancements_armor_hint );
     }
-    level.ve_gh = "hooked";
 }
 
 function enhancements_armor_hint( usable, player )
@@ -156,6 +157,7 @@ function enhancements_armor_wall_state()
 
 function enhancements_pap_mapname( params )
 {
+    if ( isdefined( level.ve_cam_b ) && isdefined( level.ve_cam_b.camolist ) ) level.pap_camos = level.ve_cam_b.camolist;
     if ( !isdefined( level.ve_real_mapname ) ) level.ve_real_mapname = level.mapname ?? getdvar( @"g_mapname" );
     if ( !isstring( level.ve_real_mapname ) || !issubstr( level.ve_real_mapname, "firefly" ) ) return;
     level.mapname = "vega_classic_pap";
@@ -186,17 +188,13 @@ function enhancements_pap_name()
 
 function enhancements_pap4_attachments()
 {
-    level.ve_p4a = "off";
     if ( !istrue( level.ve_pap4 ) || !isdefined( level.weaponmetadata ) ) return;
-    level.ve_p4a_n = 0;
     foreach ( key, entry in level.weaponmetadata )
     {
         if ( !isdefined( entry ) || !isdefined( entry.var_6ec5e9b28d8ba1f4 ) ) continue;
         if ( isdefined( entry.zombiepap4attachment ) ) continue;
         level.weaponmetadata[ key ].zombiepap4attachment = entry.var_6ec5e9b28d8ba1f4 + 3;
-        level.ve_p4a_n++;
     }
-    level.ve_p4a = "fill" + level.ve_p4a_n;
 }
 
 function enhancements_ks_maxvehicles()
@@ -237,6 +235,7 @@ function enhancements_ks_device_protect()
         }
 
         if ( isdefined( player.triggeringstreak ) && player.triggeringstreak.streakname === "precision_airstrike" ) player.ve_kp_on = 0;
+        if ( istrue( player.ismutantinjection ) || isdefined( player.micontext ) || ( isdefined( player.triggeringstreak ) && issubstr( "" + player.triggeringstreak.streakname, "minj" ) ) ) player.ve_kp_on = 0;
         if ( player.ve_kp_on )
         {
             if ( !isdefined( player.ve_kp_since ) ) player.ve_kp_since = gettime();
@@ -265,9 +264,51 @@ function enhancements_ks_device_protect()
             player.ve_kp_oob = 0;
             if ( istrue( player.ve_kp_god ) ) player enhancements_ks_control_god( 0 );
             player.ve_kp_god = 0;
-            if ( istrue( player.ve_kp_remote ) && isalive( player ) && !enhancements_ks_allow_targeting( player ) ) player thread enhancements_ks_exit_grace();
+            if ( istrue( player.ve_kp_remote ) && isalive( player ) ) player thread enhancements_ks_exit_grace();
             player.ve_kp_remote = 0;
         }
+    }
+}
+
+function enhancements_mi_operator()
+{
+    foreach ( player in level.players )
+    {
+        if ( !isdefined( player ) || !isplayer( player ) || isbot( player ) ) continue;
+        if ( !isalive( player ) ) { player.ve_mi_was = 0; continue; }
+        if ( istrue( player.ismutantinjection ) )
+        {
+            player.ve_mi_was = 1;
+            player.ve_mi_end = undefined;
+            continue;
+        }
+        if ( istrue( player.ve_mi_was ) )
+        {
+            if ( !isdefined( player.ve_mi_end ) ) player.ve_mi_end = gettime();
+            if ( istrue( player.inlaststand ) ) continue;
+            if ( isdefined( player.micontext ) && gettime() - player.ve_mi_end < 10000 ) continue;
+            player.ve_mi_was = 0;
+            if ( isdefined( player.ve_mi_op ) && isdefined( player.ve_mi_skin ) ) player enhancements_mi_restore();
+            continue;
+        }
+        if ( isdefined( player.micontext ) || !isdefined( player.operatorcustomization ) ) continue;
+        player.ve_mi_op = player.operatorcustomization.operatorref;
+        player.ve_mi_skin = player.operatorcustomization.skinref;
+    }
+}
+
+function enhancements_mi_restore()
+{
+    self operator::createoperatorcustomization( self.ve_mi_op, self.ve_mi_skin );
+    if ( !isdefined( self.operatorcustomization ) || !isdefined( self.operatorcustomization.body ) || !isdefined( self.operatorcustomization.vm ) ) return;
+    if ( isdefined( self.headmodel ) ) self detach( self.headmodel );
+    self.headmodel = undefined;
+    self setmodel( self.operatorcustomization.body );
+    self setviewmodel( self.operatorcustomization.vm );
+    if ( isdefined( self.operatorcustomization.head ) )
+    {
+        self attach( self.operatorcustomization.head, "", 1 );
+        self.headmodel = self.operatorcustomization.head;
     }
 }
 
@@ -284,13 +325,20 @@ function enhancements_ks_held()
 {
     foreach ( player in level.players )
     {
-        if ( !isdefined( player ) || !( player ishost() || level.players.size == 1 ) ) continue;
+        if ( !isdefined( player ) || isbot( player ) ) continue;
         player.ve_held = player killstreaks::getkillstreakinslot( 1 );
         player.ve_held_ref = "";
         if ( isdefined( player.ve_held ) && isdefined( player.ve_held.streakname ) ) player.ve_held_ref = "" + player.ve_held.streakname;
-        if ( player.ve_held_ref === level.ve_held_last ) continue;
-        level.ve_held_last = player.ve_held_ref;
-        setdvar( @"vega_ks_held", player.ve_held_ref );
+        if ( player ishost() || level.players.size == 1 )
+        {
+            if ( player.ve_held_ref === level.ve_held_last ) continue;
+            level.ve_held_last = player.ve_held_ref;
+            setdvar( @"vega_ks_held", player.ve_held_ref );
+            continue;
+        }
+        if ( player.ve_held_sent === player.ve_held_ref ) continue;
+        player.ve_held_sent = player.ve_held_ref;
+        player setclientdvar( @"vega_ks_held", player.ve_held_ref );
     }
 }
 
@@ -350,14 +398,23 @@ function enhancements_ks_ported_held()
 
 function enhancements_ks_spawn_drop( ref, spawnoptions )
 {
-    if ( !isdefined( ref ) || !isdefined( enhancements_ks_drop_name() ) ) return;
+    if ( !isdefined( ref ) || !isdefined( enhancements_ks_drop_name() ) ) return 0;
+    level.ve_kd_keep = [];
+    foreach ( entry in level.ve_kd_items ) { if ( isdefined( entry.item ) ) level.ve_kd_keep[ level.ve_kd_keep.size ] = entry; }
+    level.ve_kd_items = level.ve_kd_keep;
+    if ( level.ve_kd_items.size >= 32 ) return 0;
     if ( !isdefined( spawnoptions ) ) spawnoptions = common_item::items_initspawnoptions_spawnfromentity( self );
     self.ve_kd_spawned = self common_item::function_61c2c0251e742ffd( level.ve_kd_name, 1, spawnoptions );
     if ( isarray( self.ve_kd_spawned ) ) self.ve_kd_spawned = self.ve_kd_spawned[ 0 ];
-    if ( !isdefined( self.ve_kd_spawned ) ) return;
-    if ( level.ve_kd_items.size >= 32 ) enhancements_ks_drop_forget( 0 );
+    if ( !isdefined( self.ve_kd_spawned ) ) return 0;
+    enhancements_ks_drop_track( self.ve_kd_spawned, ref );
+    return 1;
+}
+
+function enhancements_ks_drop_track( item, ref )
+{
     level.ve_kd_entry = spawnstruct();
-    level.ve_kd_entry.item = self.ve_kd_spawned;
+    level.ve_kd_entry.item = item;
     level.ve_kd_entry.ref = ref;
     level.ve_kd_items[ level.ve_kd_items.size ] = level.ve_kd_entry;
 }
@@ -365,20 +422,24 @@ function enhancements_ks_spawn_drop( ref, spawnoptions )
 function enhancements_ks_drop_ported( spawnoptions )
 {
     self.ve_kd_ref = self enhancements_ks_ported_held();
-    if ( !isdefined( self.ve_kd_ref ) ) return;
-    self enhancements_ks_spawn_drop( self.ve_kd_ref, spawnoptions );
+    if ( !isdefined( self.ve_kd_ref ) ) return 1;
+    if ( !self enhancements_ks_spawn_drop( self.ve_kd_ref, spawnoptions ) ) return 0;
     self.ve_kd_last = undefined;
     self killstreaks::removekillstreak( 1 );
+    return 1;
 }
 
 function enhancements_ks_drop_native( spawnoptions )
 {
-    if ( !isdefined( level.ve_kd_cb.funcs[ #"getcurrent" ] ) ) return;
+    if ( !isdefined( level.ve_kd_cb.funcs[ #"getcurrent" ] ) ) return 1;
     self.ve_kd_cur = self [[ level.ve_kd_cb.funcs[ #"getcurrent" ] ]]( undefined );
-    if ( !isdefined( self.ve_kd_cur ) || !isdefined( self.ve_kd_cur.name ) ) return;
+    if ( !isdefined( self.ve_kd_cur ) || !isdefined( self.ve_kd_cur.name ) ) return 1;
     if ( !isdefined( spawnoptions ) ) spawnoptions = common_item::items_initspawnoptions_spawnfromentity( self );
-    self common_item::function_61c2c0251e742ffd( self.ve_kd_cur.name, self.ve_kd_cur.count ?? 1, spawnoptions );
+    self.ve_kd_nat = self common_item::function_61c2c0251e742ffd( self.ve_kd_cur.name, self.ve_kd_cur.count ?? 1, spawnoptions );
+    if ( isarray( self.ve_kd_nat ) ) self.ve_kd_nat = self.ve_kd_nat[ 0 ];
+    if ( !isdefined( self.ve_kd_nat ) ) return 0;
     self killstreaks::removekillstreak( 1 );
+    return 1;
 }
 
 function enhancements_ks_drop_forget( index )
@@ -409,12 +470,19 @@ function enhancements_ks_dropped_ref( item )
 function enhancements_ks_item_use( itembundle, item, autouse, droppeditemspawnoptions )
 {
     self.ve_kd_from = enhancements_ks_dropped_ref( item );
-    self enhancements_ks_drop_ported( droppeditemspawnoptions );
+    if ( !self enhancements_ks_drop_ported( droppeditemspawnoptions ) ) return enhancements_ks_drop_refuse( item, self.ve_kd_from );
     if ( !isdefined( self.ve_kd_from ) ) return self [[ level.ve_kd_orig ]]( itembundle, item, autouse, droppeditemspawnoptions );
-    self enhancements_ks_drop_native( droppeditemspawnoptions );
+    if ( !self enhancements_ks_drop_native( droppeditemspawnoptions ) ) return enhancements_ks_drop_refuse( item, self.ve_kd_from );
     self killstreaks::awardkillstreak( self.ve_kd_from, "other", undefined, undefined, undefined, 1 );
     self.ve_kd_last = self enhancements_ks_ported_held();
     return 0;
+}
+
+function enhancements_ks_drop_refuse( item, ref )
+{
+    if ( isdefined( ref ) && isdefined( item ) ) enhancements_ks_drop_track( item, ref );
+    if ( isdefined( item ) && isdefined( item.count ) ) return item.count;
+    return 1;
 }
 
 function enhancements_ks_item_canuse( itembundle, item, autouse, allowswap )
@@ -473,7 +541,6 @@ function enhancements_ks_drop_watch()
         }
     }
 }
-
 
 function enhancements_arena_add( mapname, c1, c2, air, ground, nuke, gsz, gsr, rexbase )
 {
@@ -624,6 +691,8 @@ function enhancements_ks_unlock()
 
             enhancements_ks_restore( "skybreak", "killstreak_skybreak_sat_mp" );
 
+            enhancements_ks_held_streaks();
+
             enhancements_ks_restore( "zm_bernard_primary", "killstreak_robot_controller_primary_sat_zm" );
             enhancements_ks_restore( "zm_bernard_secondary", "killstreak_robot_controller_secondary_sat_zm" );
 
@@ -672,6 +741,7 @@ function enhancements_ks_unlock()
             enhancements_ks_slots();
             enhancements_ks_install_control_hooks();
             enhancements_ks_scaledmg();
+            enhancements_ks_new_dmg();
         }
 
         if ( level.ve_ks_unl > 120 ) return;
@@ -707,6 +777,7 @@ function enhancements_ks_centered_trigger( streakinfo )
     if ( !isdefined( streakinfo ) || !isdefined( streakinfo.streakname ) ) return false;
     original = level.ve_ks_center_triggers[ streakinfo.streakname ];
     if ( !isdefined( original ) ) return false;
+    self enhancements_ks_clear_stale();
     level.ve_ks_center_owner = self;
     level.ve_ks_center_until = gettime() + 120000;
     level.ve_ct_center = self.origin;
@@ -718,16 +789,27 @@ function enhancements_ks_centered_trigger( streakinfo )
 
     if ( isdefined( level.var_8b8da69164d7e6b9 ) )
         level.var_8b8da69164d7e6b9.cachelocation = level.ve_ct_center - ( 0, 0, 1000 );
-    if ( streakinfo.streakname == "gunship" ) enhancements_arena_gunship( level.ve_ct_arena );
-    if ( streakinfo.streakname == "vtol_warship" )
-        streakinfo.ve_vtol_arena = isdefined( level.ve_ct_arena );
+    if ( streakinfo.streakname == "gunship" )
+    {
+        enhancements_arena_gunship( level.ve_ct_arena );
+        foreach ( rig in level.gunshiprigs ?? [] )
+        {
+            if ( !isdefined( rig ) ) continue;
+            rig dontinterpolate();
+            rig.origin = level.ve_ct_center;
+        }
+    }
 
-    level.ve_ct_structs = undefined;
     if ( streakinfo.streakname == "vtol_warship" && isdefined( level.ve_ct_arena ) )
     {
         streakinfo.custom_entrance_func = &enhancements_arena_vtol_entrance;
-        level.ve_ct_structs = level.heli_structs_entrances;
+        if ( !isdefined( level.ve_ct_structs ) ) level.ve_ct_structs = level.heli_structs_entrances;
         level.heli_structs_entrances = [];
+        level.ve_ct_users = ( level.ve_ct_users ?? 0 ) + 1;
+        self.ve_ct_vtol = 1;
+        level.ve_ct_w = spawnstruct();
+        level.ve_ct_w.player = self;
+        level.ve_ct_w thread enhancements_ks_centered_restore();
     }
 
     if ( streakinfo.streakname == "skybreak" && isdefined( level.streakglobals.streakbundles[ "skybreak" ] ) )
@@ -736,8 +818,27 @@ function enhancements_ks_centered_trigger( streakinfo )
         level.streakglobals.streakbundles[ "skybreak" ].skybreakspawnheightoffset = isdefined( level.ve_ct_arena ) ? getdvarint( @"vega_arena_sb_z", 1500 ) : level.ve_sb_default;
     }
     self.ve_ct_result = self [[ original ]]( streakinfo );
-    if ( isdefined( level.ve_ct_structs ) ) { level.heli_structs_entrances = level.ve_ct_structs; level.ve_ct_structs = undefined; }
+    self.ve_ct_vtol = undefined;
     return self.ve_ct_result;
+}
+
+function enhancements_ks_clear_stale()
+{
+    if ( istrue( self.isjuggernaut ) || isdefined( self.vehicle ) || istrue( self.isdeploying ) ) return;
+    self.usingremote = undefined;
+    if ( !istrue( level.gunshipinuse ) ) self val::reset_all( "gunship_weap_swap_safety" );
+    self val::reset_all( "driving_valkyrie_rocket" );
+    self val::reset_all( "usingRemote" );
+    level.ve_cs_tab = makeweapon( "sat_ks_remote_device_mp", getweapondefaultattachments( "sat_ks_remote_device_mp" ) );
+    if ( self hasweapon( level.ve_cs_tab ) && self getcurrentweapon() != level.ve_cs_tab ) self takeweapon( level.ve_cs_tab );
+}
+
+function enhancements_ks_centered_restore()
+{
+    level endon( #"game_ended" );
+    while ( isdefined( self.player ) && istrue( self.player.ve_ct_vtol ) ) wait 0.25;
+    level.ve_ct_users = max( 0, ( level.ve_ct_users ?? 1 ) - 1 );
+    if ( level.ve_ct_users == 0 && isdefined( level.ve_ct_structs ) ) { level.heli_structs_entrances = level.ve_ct_structs; level.ve_ct_structs = undefined; }
 }
 
 function enhancements_ks_air_patrol_zombies()
@@ -911,6 +1012,7 @@ function enhancements_watchdog_prune()
 function enhancements_watchdog_guard()
 {
     if ( !isdefined( level.choppersupports ) || level.choppersupports.size == 0 ) return;
+    level.ve_wd_stamped = undefined;
     foreach ( chopper in level.choppersupports )
     {
         if ( !isdefined( chopper ) || !isdefined( chopper.owner ) ) continue;
@@ -920,6 +1022,9 @@ function enhancements_watchdog_guard()
             chopper.patrolfunc = &enhancements_watchdog_patrol;
             chopper.gettargetfunc = &enhancements_watchdog_targets;
         }
+        level.ve_wd_want = ( isdefined( chopper.owner.team ) && chopper.owner.team == "axis" ) ? "allies" : "axis";
+        if ( level.ve_wd_stamped === level.ve_wd_want ) continue;
+        level.ve_wd_stamped = level.ve_wd_want;
         enhancements_watchdog_stamp( chopper.owner );
     }
 }
@@ -978,15 +1083,15 @@ function enhancements_watchdog_center()
         self.ve_wd_arena = enhancements_arena_at( self.owner.origin );
         if ( isdefined( self.ve_wd_arena ) ) return self.ve_wd_arena.air;
     }
-    sum = ( 0, 0, 0 );
-    n = 0;
+    self.ve_wd_sum = ( 0, 0, 0 );
+    self.ve_wd_count = 0;
     foreach ( zombie in getaiarray() )
     {
         if ( !isdefined( zombie ) || !isalive( zombie ) || !isagent( zombie ) ) continue;
-        sum += zombie.origin;
-        n++;
+        self.ve_wd_sum = self.ve_wd_sum + zombie.origin;
+        self.ve_wd_count = self.ve_wd_count + 1;
     }
-    if ( n > 0 ) return sum / n;
+    if ( self.ve_wd_count > 0 ) return self.ve_wd_sum / self.ve_wd_count;
     if ( isdefined( self.owner ) ) return self.owner.origin;
     return undefined;
 }
@@ -1003,19 +1108,18 @@ function enhancements_air_patrol_attack_zombies()
 {
     level endon( #"game_ended" );
     self endon( #"disconnect" );
-    owner = self;
-
-    for ( pass = 0; pass < 15; pass++ )
+    for ( self.ve_ap_pass = 0; self.ve_ap_pass < 15; self.ve_ap_pass++ )
     {
-        hit = 0;
+        self.ve_ap_hits = 0;
         foreach ( zombie in getaiarray() )
         {
-            if ( hit >= 4 ) break;
+            if ( self.ve_ap_hits >= 4 ) break;
             if ( !isdefined( zombie ) || !isalive( zombie ) || !isagent( zombie ) ) continue;
-            if ( isdefined( zombie.team ) && isdefined( owner.team ) && zombie.team == owner.team ) continue;
-            damage = max( 250, int( zombie.maxhealth * 0.35 ) );
-            zombie dodamage( damage, zombie.origin, owner, undefined, "MOD_EXPLOSIVE", undefined );
-            hit++;
+            if ( isdefined( zombie.team ) && isdefined( self.team ) && zombie.team == self.team ) continue;
+            if ( zombie.aicategory === "boss" ) continue;
+            self.ve_ap_dmg = max( 250, int( zombie.maxhealth * 0.35 ) );
+            zombie dodamage( self.ve_ap_dmg, zombie.origin, self, undefined, "MOD_EXPLOSIVE", undefined );
+            self.ve_ap_hits = self.ve_ap_hits + 1;
         }
         wait 1;
     }
@@ -1065,11 +1169,71 @@ function enhancements_vtol_watch()
         self enhancements_ks_control_god( 1 );
         if ( !enhancements_ks_allow_targeting( self ) ) self val::set( "ve_vtol_ignore", "ignoreme", 1 );
         self thread enhancements_vtol_failsafe();
+        if ( getdvarint( @"vega_vtol_alt", 0 ) ) self thread enhancements_vtol_altitude();
         self waittill( #"vtolwarship_returning_player" );
         self notify( #"ve_vtol_done" );
         self val::reset( "ve_vtol_ignore", "ignoreme" );
         self enhancements_ks_control_god( 0 );
     }
+}
+
+function enhancements_vtol_altitude()
+{
+    self endon( #"disconnect" );
+    self endon( #"ve_vtol_done" );
+    ve_mode = 0;
+    ve_held = 0;
+    while ( isalive( self ) )
+    {
+        ve_veh = self.vehicle;
+        if ( !isdefined( ve_veh ) )
+        {
+            break;
+        }
+        ve_asc = ve_veh vehicle_getinputvalue( 3 ) ?? 0;
+        ve_up = istrue( self flyupbuttonpressed() );
+        ve_down = istrue( self flydownbuttonpressed() );
+        ve_dir = 0;
+        if ( ve_asc > 0.2 || ve_up ) ve_dir = 1;
+        else if ( ve_asc < -0.2 || ve_down ) ve_dir = -1;
+
+        ve_veh.ve_alt_base = ve_veh.ve_alt_base ?? ve_veh.origin[ 2 ];
+        ve_floor = ve_veh.ve_alt_base - 1500;
+        ve_ceil = ve_veh.ve_alt_base + 4000;
+        if ( ( ve_dir > 0 && ve_veh.origin[ 2 ] >= ve_ceil ) || ( ve_dir < 0 && ve_veh.origin[ 2 ] <= ve_floor ) ) ve_dir = 0;
+
+        if ( ve_dir == 0 )
+        {
+            if ( ve_held && ve_mode == 1 ) ve_veh vehphys_setdefaultmotion();
+            ve_held = 0;
+            waitframe();
+            continue;
+        }
+
+        if ( !ve_held )
+        {
+            ve_held = 1;
+            ve_start_z = ve_veh.origin[ 2 ];
+            ve_start_t = gettime();
+            if ( ve_mode == 1 ) ve_veh vehphys_forcekeyframedmotion();
+        }
+
+        if ( ve_mode == 0 )
+        {
+            ve_veh vehphys_impulse( ( 0, 0, ve_dir ), 255, 1 );
+            if ( gettime() - ve_start_t > 500 && abs( ve_veh.origin[ 2 ] - ve_start_z ) < 20 )
+            {
+                ve_mode = 1;
+                ve_veh vehphys_forcekeyframedmotion();
+            }
+        }
+        else
+        {
+            ve_veh VehPhys_SetKeyframeTransform( ve_veh.origin + ( 0, 0, ve_dir * 25 ), ve_veh.angles );
+        }
+        waitframe();
+    }
+    if ( ve_held && ve_mode == 1 && isdefined( self.vehicle ) ) self.vehicle vehphys_setdefaultmotion();
 }
 
 function enhancements_vtol_failsafe()
@@ -1115,62 +1279,80 @@ function enhancements_zm_nuke( streakinfo )
 function enhancements_nuke_run( streakinfo )
 {
     level endon( #"game_ended" );
-    self endon( #"disconnect" );
-    owner = self;
-    bundle = undefined;
+    level.ve_nk_bundle = undefined;
     if ( isdefined( level.streakglobals ) && isdefined( level.streakglobals.streakbundles[ "nuke" ] ) )
-        bundle = level.streakglobals.streakbundles[ "nuke" ];
+        level.ve_nk_bundle = level.streakglobals.streakbundles[ "nuke" ];
+    level.ve_nk_goal = enhancements_nuke_pos( self );
+    level.ve_nk_clock = spawn( "script_origin", level.ve_nk_goal + ( 0, 0, 100 ) );
+    if ( !isdefined( level.ve_nk_clock ) ) return;
+    level.ve_nk_clock.ve_goal = level.ve_nk_goal;
+    level.ve_nk_clock.ve_bundle = level.ve_nk_bundle;
+    level.ve_nk_clock.ve_owner_num = self getentitynumber();
+    level.ve_nk_clock thread enhancements_nuke_strike();
+}
 
-    goal = enhancements_nuke_pos( owner );
-    start = goal + ( 0, 0, 6000 );
-    traveltime = 7.9;
-    if ( isdefined( bundle ) && isdefined( bundle.nukeprojectiletraveltime ) )
-        traveltime = bundle.nukeprojectiletraveltime;
+function enhancements_nuke_strike()
+{
+    level endon( #"game_ended" );
+    self.ve_travel = 7.9;
+    if ( isdefined( self.ve_bundle ) && isdefined( self.ve_bundle.nukeprojectiletraveltime ) )
+        self.ve_travel = self.ve_bundle.nukeprojectiletraveltime;
+    if ( isdefined( level.ve_pw_goal ) ) self.ve_travel = 5;
 
-    clock = spawn( "script_origin", goal + ( 0, 0, 100 ) );
-    if ( isdefined( bundle ) && isdefined( bundle.nukesirensound ) )
-        clock playsound( bundle.nukesirensound );
+    if ( isdefined( self.ve_bundle ) && isdefined( self.ve_bundle.nukesirensound ) )
+        self playsound( self.ve_bundle.nukesirensound );
     else
-        clock playsound( #"ks_nuke_siren" );
+        self playsound( #"ks_nuke_siren" );
 
-    setomnvar( "ui_nuke_timer_type", 0 );
-    setomnvar( "ui_nuke_countdown_active", 1 );
-    setomnvar( "ui_nuke_player_id", owner getentitynumber() );
-    setomnvar( "ui_nuke_end_milliseconds", int( gettime() + traveltime * 1000 ) );
+    self.ve_hud = !isdefined( level.ve_pw_goal );
+    if ( self.ve_hud )
+    {
+        level.ve_nk_live = ( level.ve_nk_live ?? 0 ) + 1;
+        setomnvar( "ui_nuke_timer_type", 0 );
+        setomnvar( "ui_nuke_countdown_active", 1 );
+        setomnvar( "ui_nuke_player_id", self.ve_owner_num );
+        setomnvar( "ui_nuke_end_milliseconds", int( gettime() + self.ve_travel * 1000 ) );
+    }
 
-    weaponref = "nuke_multi_sat_mp";
-    if ( isdefined( bundle ) && isdefined( bundle.nukeprojectileweapon ) )
-        weaponref = bundle.nukeprojectileweapon;
-    gravity = ( 0, 0, -1 * getdvarfloat( @"bg_gravity", 800 ) );
-    velocity = ( goal - 0.5 * gravity * squared( traveltime ) - start ) / traveltime;
-    warhead = magicgrenademanual( weaponref, start, velocity, traveltime );
-    if ( isdefined( warhead ) && warhead getscriptablehaspart( #"launch" ) )
-        warhead setscriptablepartstate( #"launch", #"on", 0 );
-    wait traveltime;
+    self.ve_weaponref = "nuke_multi_sat_mp";
+    if ( isdefined( self.ve_bundle ) && isdefined( self.ve_bundle.nukeprojectileweapon ) )
+        self.ve_weaponref = self.ve_bundle.nukeprojectileweapon;
+    self.ve_start = self.ve_goal + ( 0, 0, 6000 );
+    self.ve_gravity = ( 0, 0, -1 * getdvarfloat( @"bg_gravity", 800 ) );
+    self.ve_velocity = ( self.ve_goal - 0.5 * self.ve_gravity * squared( self.ve_travel ) - self.ve_start ) / self.ve_travel;
+    self.ve_warhead = magicgrenademanual( self.ve_weaponref, self.ve_start, self.ve_velocity, self.ve_travel );
+    if ( isdefined( self.ve_warhead ) && self.ve_warhead getscriptablehaspart( #"launch" ) )
+        self.ve_warhead setscriptablepartstate( #"launch", #"on", 0 );
+    wait self.ve_travel;
 
-    setomnvar( "ui_nuke_countdown_active", -1 );
-    if ( isdefined( warhead ) )
+    if ( self.ve_hud )
+    {
+        level.ve_nk_live = max( 0, ( level.ve_nk_live ?? 1 ) - 1 );
+        if ( level.ve_nk_live == 0 ) setomnvar( "ui_nuke_countdown_active", -1 );
+    }
+    if ( isdefined( self.ve_warhead ) )
     {
 
-        warhead detonate();
+        self.ve_warhead detonate();
 
     }
 
-    enhancements_nuke_fx( goal, bundle );
+    enhancements_nuke_fx( self.ve_goal, self.ve_bundle );
+    self.ve_ents = level.ve_nk_ents;
 
-    earthquake( 0.4, 1.5, goal, 100000 );
+    earthquake( 0.4, 1.5, self.ve_goal, 100000 );
     visionsetnaked( "nuke_global_flash", 0.05 );
 
     pbgpostfxbundlestart( #"all", "sat_mp_nuke_ramp_up" );
 
-    level.ve_nk_mix = undefined;
-    if ( isdefined( bundle ) && isdefined( bundle.var_78651b78e6419e7e ) )
+    self.ve_mix = undefined;
+    if ( isdefined( self.ve_bundle ) && isdefined( self.ve_bundle.var_78651b78e6419e7e ) )
     {
-        level.ve_nk_mix = bundle.var_78651b78e6419e7e;
+        self.ve_mix = self.ve_bundle.var_78651b78e6419e7e;
         foreach ( player in level.players )
         {
             if ( !isdefined( player ) ) continue;
-            player setsoundsubmix( level.ve_nk_mix, 6 );
+            player setsoundsubmix( self.ve_mix, 6 );
         }
     }
 
@@ -1180,23 +1362,24 @@ function enhancements_nuke_run( streakinfo )
     visionsetnaked( "", 2 );
     pbgpostfxbundleend( #"all", "sat_mp_nuke_ramp_up" );
 
-    if ( isdefined( level.ve_nk_mix ) )
+    if ( isdefined( self.ve_mix ) )
     {
         foreach ( player in level.players )
         {
             if ( !isdefined( player ) ) continue;
-            player clearsoundsubmix( level.ve_nk_mix );
+            player clearsoundsubmix( self.ve_mix );
         }
-        level.ve_nk_mix = undefined;
+        self.ve_mix = undefined;
     }
     wait 10;
-    foreach ( ent in level.ve_nk_ents ?? [] )
+    foreach ( ent in self.ve_ents ?? [] )
         if ( isdefined( ent ) ) ent delete();
-    if ( isdefined( clock ) ) clock delete();
+    self delete();
 }
 
 function enhancements_nuke_pos( owner )
 {
+    if ( isdefined( level.ve_pw_goal ) ) return level.ve_pw_goal;
 
     level.ve_nk_arena = enhancements_arena_at( owner.origin );
     if ( isdefined( level.ve_nk_arena ) && isdefined( level.ve_nk_arena.nuke ) ) return level.ve_nk_arena.nuke;
@@ -1230,14 +1413,13 @@ function enhancements_nuke_fx( goal, bundle )
         player playsoundevent( %"sndevent_vault_clear_blast" );
         player playsoundevent( %"sndevent_powerup_nuke" );
     }
-    if ( level.ve_nk_hit != "" ) return level.ve_nk_hit;
+    if ( level.ve_nk_hit != "" ) return;
 
     foreach ( offset in [ ( 0, 0, 0 ), ( 600, 0, 0 ), ( -600, 0, 0 ), ( 0, 600, 0 ), ( 0, -600, 0 ) ] )
     {
         enhancements_nuke_try( "killstreak_napalm_strike_sat_mp", "explode", "on", goal + offset, "" );
         enhancements_nuke_try( "killstreak_napalm_strike_sat_mp", "explodeSFXLarge", "on", goal + offset, "" );
     }
-    return "^1MP assets absent^3, napalm fallback x" + level.ve_nk_ents.size;
 }
 
 function enhancements_nuke_try( model, part, state, pos, label )
@@ -1271,12 +1453,36 @@ function enhancements_spawnhelicopter( owner, origin, angles, vehicletype, model
     return level.ve_heli;
 }
 
+function enhancements_ks_gunship_interior_scene( scenename )
+{
+    if ( !isdefined( scenename ) ) return;
+    scene::add_scene_func( scenename, &enhancements_ks_gunship_interior, "callback_play" );
+}
+
+function enhancements_ks_gunship_interior()
+{
+    self.ve_plane = self scene::get_entity( "Prop 3" );
+    if ( !isdefined( self.ve_plane ) || isdefined( self.ve_interior ) ) return;
+
+    self.ve_interior = spawn( "script_model", self.ve_plane.origin );
+    if ( !isdefined( self.ve_interior ) ) return;
+    self.ve_interior.angles = self.ve_plane.angles;
+    self.ve_interior setmodel( "veh_t10_mil_air_gunboat_interior" );
+    self.ve_interior linkto( self.ve_plane, "tag_origin", ( 0, 0, 0 ), ( 0, 0, 0 ) );
+
+    while ( isdefined( self.ve_plane ) ) waitframe();
+    if ( isdefined( self.ve_interior ) ) self.ve_interior delete();
+}
+
 function enhancements_ks_gunship()
 {
     enhancements_ks_addbundle( "gunship", "killstreak_gunship_sat_mp" );
     if ( !isdefined( level.streakglobals ) || !isdefined( level.streakglobals.streakbundles[ "gunship" ] ) ) return;
 
     level.streakglobals.streakbundles[ "gunship" ].gunshipenablebombdrop = 1;
+    enhancements_ks_gunship_interior_scene( level.streakglobals.streakbundles[ "gunship" ].gunshipintroscene );
+    enhancements_ks_gunship_interior_scene( level.streakglobals.streakbundles[ "gunship" ].gunshipoutroscene );
+    enhancements_ks_gunship_interior_scene( level.streakglobals.streakbundles[ "gunship" ].gunshipcrashsequencescene );
     if ( killstreaks::iskillstreakregistered( "gunship" ) )
     {
         if ( isdefined( level.gunshipsettings ) ) level.gunshipsettings.gunshipenablebombdrop = 1;
@@ -1317,13 +1523,35 @@ function enhancements_ks_vehammo()
 function enhancements_ks_scaledmg()
 {
     if ( !isdefined( level.weapon_specific_damage_modifiers ) ) level.weapon_specific_damage_modifiers = [];
-    if ( !isdefined( level.killstreakweaponmap ) ) return;
     level.ve_dmg_n = 0;
-    foreach ( weaponname, streakname in level.killstreakweaponmap )
+    foreach ( weaponname, streakname in level.killstreakweaponmap ?? [] )
     {
         enhancements_ks_dmgweapon( weaponname );
         level.ve_dmg_n++;
     }
+    level.ve_vtol_bundle = undefined;
+    if ( isdefined( level.streakglobals ) && isdefined( level.streakglobals.streakbundles ) ) level.ve_vtol_bundle = level.streakglobals.streakbundles[ "vtol_warship" ];
+    if ( isdefined( level.ve_vtol_bundle ) )
+    {
+        level.weapon_specific_damage_modifiers[ "sat_vtol_warship_proj_mp" ] = &enhancements_vtol_hit;
+        level.weapon_specific_damage_modifiers[ "vtol_warship_turret_mp" ] = &enhancements_vtol_hit;
+        level.weapon_specific_damage_modifiers[ level.ve_vtol_bundle.vtolwarship_turret ?? "vtol_warship_turret_mp" ] = &enhancements_vtol_hit;
+        level.weapon_specific_damage_modifiers[ level.ve_vtol_bundle.vtolwarship_missile ?? "sat_vtol_warship_proj_mp" ] = &enhancements_vtol_hit;
+    }
+}
+
+function enhancements_ks_new_dmg()
+{
+    foreach ( ve_nd_name in [ "cruise_proj_valkyrie_sat_mp", "sat_ks_sniper_briefcase_mp", "auto_drone_proj_mp", "skewer_proj_mp", "sat_ks_mega_deathmachine_zm" ] )
+        enhancements_ks_dmgweapon( ve_nd_name );
+    enhancements_ks_dmgweapon( utility::get_scripted_weapon_name( #"mega_death_machine_gun" ) );
+    if ( !isdefined( level.streakglobals ) || !isdefined( level.streakglobals.streakbundles ) ) return;
+    level.ve_nd_b = level.streakglobals.streakbundles;
+    if ( isdefined( level.ve_nd_b[ "valkyrie_rocket" ] ) ) enhancements_ks_dmgweapon( level.ve_nd_b[ "valkyrie_rocket" ].valkyrierocketprojectileweapon );
+    if ( isdefined( level.ve_nd_b[ "sniper_briefcase" ] ) ) enhancements_ks_dmgweapon( level.ve_nd_b[ "sniper_briefcase" ].deployweaponname );
+    if ( isdefined( level.ve_nd_b[ "auto_drone" ] ) ) enhancements_ks_dmgweapon( level.ve_nd_b[ "auto_drone" ].auto_drone_weapon );
+    if ( isdefined( level.ve_nd_b[ "skewer" ] ) ) enhancements_ks_dmgweapon( level.ve_nd_b[ "skewer" ].projectileweapon );
+    if ( isdefined( level.ve_nd_b[ "mega_death_machine_gun" ] ) ) enhancements_ks_dmgweapon( level.ve_nd_b[ "mega_death_machine_gun" ].deathmachinebulletweapon );
 }
 
 function enhancements_ks_slots()
@@ -1349,6 +1577,10 @@ function enhancements_ks_slots()
     level.ve_ks_ui_alias[ "drone_formation_swarm" ] = "dawg";
     level.ve_ks_ui_alias[ "skybreak" ] = "remote_robot";
     level.ve_ks_ui_alias[ "gunship" ] = "remote_robot";
+    level.ve_ks_ui_alias[ "valkyrie_rocket" ] = "war_machine_launcher";
+    level.ve_ks_ui_alias[ "sniper_briefcase" ] = "hand_cannon";
+    level.ve_ks_ui_alias[ "auto_drone" ] = "toma_strike";
+    level.ve_ks_ui_alias[ "skewer" ] = "toma_strike";
 
     level.ve_slot_fallback = undefined;
     foreach ( native_ref, native_index in level.streakglobals.streakindexbyref )
@@ -1459,7 +1691,7 @@ function enhancements_ks_control_begin( streakinfo )
     if ( streakinfo.streakname == "remote_robot" ) level.ve_kb_player thread enhancements_ks_remote_robot_end_watch();
     if ( !isdefined( level.ve_ks_begin_original ) ) return true;
     level.ve_kb_result = self [[ level.ve_ks_begin_original ]]( streakinfo );
-    if ( !istrue( level.ve_kb_result ) ) level.ve_kb_player enhancements_ks_control_god( 0 );
+    if ( !istrue( level.ve_kb_result ) ) { level.ve_kb_player enhancements_ks_control_god( 0 ); level.ve_kb_player notify( #"ve_rr_abort" ); }
     return level.ve_kb_result;
 }
 
@@ -1467,7 +1699,11 @@ function enhancements_ks_remote_robot_end_watch()
 {
     self endon( #"disconnect" );
     level endon( #"game_ended" );
-    self waittill( #"remote_robot_ended" );
+    self.ve_rr_pre = self.model;
+    self thread enhancements_rr_hold();
+    self utility::waittill_any( "remote_robot_ended", "ve_rr_abort" );
+    self notify( #"ve_rr_done" );
+    if ( isdefined( level.bo6ops_p ) && level.bo6ops_p == self ) level.bo6ops_want_skin = undefined;
     self enhancements_ks_control_god( 0 );
 
     wait 1;
@@ -1476,6 +1712,27 @@ function enhancements_ks_remote_robot_end_watch()
     if ( self.ve_rr_prims.size == 0 ) return;
     foreach ( ve_rr_w in self.ve_rr_prims ) if ( self getcurrentweapon() == ve_rr_w ) return;
     self switchtoweapon( self.ve_rr_prims[ 0 ] );
+}
+
+function enhancements_rr_hold()
+{
+    self endon( #"disconnect" );
+    self endon( #"ve_rr_done" );
+    level endon( #"game_ended" );
+    if ( !isdefined( level.streakglobals ) || !isdefined( level.streakglobals.streakbundles[ "remote_robot" ] ) ) return;
+    level.ve_rr_b = level.streakglobals.streakbundles[ "remote_robot" ];
+    self.ve_rr_skin = self.team == "axis" ? level.ve_rr_b.remoterobotskinguild : level.ve_rr_b.remoterobotskin;
+    self.ve_rr_bo6 = isdefined( level.bo6ops_p ) && level.bo6ops_p == self;
+    if ( self.ve_rr_bo6 ) level.bo6ops_want_skin = self.ve_rr_skin;
+    self waittill( #"remote_robot_intro_ended" );
+    wait 0.5;
+    if ( self.ve_rr_bo6 ) level.bo6ops_want_skin = self.ve_rr_skin;
+    if ( !isdefined( self.ve_rr_pre ) || self.model != self.ve_rr_pre ) return;
+    if ( isdefined( self.headmodel ) ) self detach( self.headmodel );
+    self setmodel( "body_c_sat_scorestreak_pl_juggerbot_base" );
+    self.bodymodel = "body_c_sat_scorestreak_pl_juggerbot_base";
+    self attach( "head_c_sat_scorestreak_pl_juggerbot_base", "", 1 );
+    self.headmodel = "head_c_sat_scorestreak_pl_juggerbot_base";
 }
 
 function enhancements_ks_control_end( streakinfo )
@@ -1504,9 +1761,23 @@ function enhancements_ks_dmgweapon( name )
     level.weapon_specific_damage_modifiers[ name ] = &enhancements_ks_rounddmg;
 }
 
+function enhancements_vtol_hit( dmg_struct )
+{
+    if ( !( self.aicategory === "normal" ) || !isdefined( self.maxhealth ) || self.maxhealth <= 0 || istrue( dmg_struct.bimmune ) )
+        return enhancements_ks_rounddmg( dmg_struct );
+    return max( dmg_struct.idamage, int( self.maxhealth * getdvarint( @"vega_ks_dmg", 100 ) / 100 ) );
+}
+
 function enhancements_ks_rounddmg( dmg_struct )
 {
     if ( !isdefined( self ) || !isdefined( self.subclass ) ) return dmg_struct.idamage;
+    if ( self.aicategory === "boss" || enhancements_ks_is_guardian_or_caltheris( self ) )
+    {
+        boss_cap = max( 1, int( ( self.maxhealth ?? 100000 ) * 0.01 ) );
+        boss_dmg = min( dmg_struct.idamage, boss_cap );
+        if ( enhancements_ks_is_guardian_or_caltheris( self ) && isdefined( self.health ) && self.health > 1 && boss_dmg >= self.health ) return self.health - 1;
+        return boss_dmg;
+    }
     if ( !utility::issharedfuncdefined( #"zombie", #"health_scaling_get_subclass_health" ) ) return dmg_struct.idamage;
     current_round = zm_round_logic::get_rb_round_number();
     if ( current_round < 30 && isdefined( enhancements_arena_at( self.origin ) ) ) current_round = 30;
@@ -1548,6 +1819,7 @@ function enhancements_gas_damage_zombies()
             if ( !isdefined( zombie ) || !isalive( zombie ) || !isagent( zombie ) ) continue;
             if ( isdefined( zombie.team ) && zombie.team == level.gasstrike.owner.team ) continue;
             if ( distance2dsquared( level.gasstrike.circle.origin, zombie.origin ) < gasradius * gasradius ) continue;
+            if ( zombie.aicategory === "boss" ) continue;
             gasdamage = max( level.gasstrikesettings.damage ?? 1, int( zombie.maxhealth * 0.1 ) );
             zombie dodamage( gasdamage, zombie.origin, level.gasstrike.owner, level.gasstrike.circle,
                 "MOD_TRIGGER_HURT", level.gasstrike.projectile );
@@ -1562,6 +1834,7 @@ function enhancements_gas_damage_zombies()
 function enhancements_sam_zombie_targets()
 {
     if ( !isdefined( level.activekillstreaks ) || !isdefined( level.missilesettings ) ) return;
+    level.ve_sam_ai = undefined;
     foreach ( turret in level.activekillstreaks )
     {
         if ( !isdefined( turret ) || turret.turrettype != "missile_turret" || istrue( turret.isdisabled ) ) continue;
@@ -1569,7 +1842,8 @@ function enhancements_sam_zombie_targets()
         if ( isdefined( currenttarget ) && isalive( currenttarget ) && isagent( currenttarget ) ) continue;
         besttarget = undefined;
         bestdistance = 100000000;
-        foreach ( zombie in getaiarray() )
+        if ( !isdefined( level.ve_sam_ai ) ) level.ve_sam_ai = getaiarray();
+        foreach ( zombie in level.ve_sam_ai )
         {
             if ( !isdefined( zombie ) || !isalive( zombie ) || !isagent( zombie ) ) continue;
             if ( isdefined( zombie.team ) && zombie.team == turret.team ) continue;
@@ -1620,6 +1894,226 @@ function enhancements_ks_restore_any( ref )
     foreach ( ve_ks_sfx in [ "_sat_mp", "_sat_wz", "_sat_zm", "_sat_ob" ] )
         enhancements_ks_addbundle( ref, "killstreak_" + ref + ve_ks_sfx );
     enhancements_ks_initstreak( ref );
+}
+
+function enhancements_ks_held_streaks()
+{
+    utility::registersharedfunc( #"valkyrie_rocket", #"overrideweaponname", &enhancements_valkyrie_weapon );
+    utility::registersharedfunc( #"sniper_briefcase", #"overrideweaponname", &enhancements_sniper_weapon );
+    enhancements_ks_restore( "valkyrie_rocket", "killstreak_valkyrie_rocket_sat_mp" );
+    enhancements_ks_restore( "sniper_briefcase", "killstreak_sniper_briefcase_sat_mp" );
+    enhancements_ks_restore( "skewer", "killstreak_skewer_sat_mp" );
+    enhancements_ks_addbundle( "auto_drone", "killstreak_auto_drone_sat_mp" );
+
+    if ( killstreaks::iskillstreakregistered( "valkyrie_rocket" ) && !isdefined( level.ve_valk_use ) )
+    {
+        level.ve_valk_use = level.killstreaksetups[ "valkyrie_rocket" ].weapontriggerfunc;
+        level.killstreaksetups[ "valkyrie_rocket" ].weapontriggerfunc = &enhancements_valkyrie_use;
+    }
+    if ( killstreaks::iskillstreakregistered( "sniper_briefcase" ) && !isdefined( level.ve_sniper_use ) )
+    {
+        level.ve_sniper_use = level.killstreaksetups[ "sniper_briefcase" ].weapontriggerfunc;
+        level.killstreaksetups[ "sniper_briefcase" ].weapontriggerfunc = &enhancements_sniper_use;
+    }
+    if ( killstreaks::iskillstreakregistered( "skewer" ) ) level.killstreaksetups[ "skewer" ].triggeredfunc = &enhancements_skewer_trigger;
+    if ( killstreaks::iskillstreakregistered( "auto_drone" ) && isdefined( level.streakglobals.streakbundles[ "auto_drone" ] ) )
+        killstreaks::registerkillstreakdamagedealingweapon( "auto_drone", level.streakglobals.streakbundles[ "auto_drone" ].auto_drone_weapon ?? "auto_drone_proj_mp", #"large" );
+}
+
+function enhancements_valkyrie_weapon()
+{
+    return "sat_ks_valkyrie";
+}
+
+function enhancements_sniper_weapon()
+{
+    return "sat_ks_sniper_briefcase_mp";
+}
+
+function enhancements_valkyrie_use( streakinfo )
+{
+    self [[ level.ve_valk_use ]]( streakinfo );
+    self thread enhancements_valkyrie_wall_guard( streakinfo );
+    self thread enhancements_valkyrie_empty( streakinfo );
+}
+
+function enhancements_valkyrie_empty( streakinfo )
+{
+    level endon( #"game_ended" );
+    self endon( #"disconnect" );
+    self notify( #"ve_valk_empty" );
+    self endon( #"ve_valk_empty" );
+    self.ve_ve_wpn = undefined;
+    self.ve_ve_empty = 0;
+    while ( isalive( self ) )
+    {
+        wait 0.25;
+        if ( !isdefined( self.ve_ve_wpn ) )
+        {
+            if ( self getcurrentweapon().basename == ( streakinfo.weaponname ?? "sat_ks_valkyrie" ) ) self.ve_ve_wpn = self getcurrentweapon();
+            continue;
+        }
+        if ( !self hasweapon( self.ve_ve_wpn ) ) return;
+        if ( self getammocount( self.ve_ve_wpn ) > 0 || self utility::isusingremote() ) { self.ve_ve_empty = 0; continue; }
+        self.ve_ve_empty++;
+        if ( self.ve_ve_empty < 4 ) continue;
+        streakinfo notify( self.ve_ve_wpn.basename + "_killstreak_ammo_used_all" );
+        wait 1;
+        if ( !self hasweapon( self.ve_ve_wpn ) ) return;
+        self takeweapon( self.ve_ve_wpn );
+        foreach ( ve_ve_gun in self getweaponslistprimaries() )
+        {
+            if ( ve_ve_gun.basename == self.ve_ve_wpn.basename ) continue;
+            self switchtoweapon( ve_ve_gun );
+            break;
+        }
+        return;
+    }
+}
+
+function enhancements_valkyrie_wall_guard( streakinfo )
+{
+    level endon( #"game_ended" );
+    self endon( #"disconnect" );
+    self notify( #"ve_valk_guard" );
+    self endon( #"ve_valk_guard" );
+    self val::reset_all( "ve_valk_guard" );
+    self.ve_vg_on = 0;
+    while ( isalive( self ) && isdefined( self.valkyrierocketdata ) )
+    {
+        self.ve_vg_now = 0;
+        if ( self getcurrentweapon().basename == ( streakinfo.weaponname ?? "sat_ks_valkyrie" ) && !self utility::isusingremote() )
+        {
+            self.ve_vg_from = self tagexists( "j_gun" ) ? self gettagorigin( "j_gun" ) : self geteye();
+            self.ve_vg_hit = trace::sphere_trace( self.ve_vg_from, self.ve_vg_from + anglestoforward( self getgunangles() ) * 90, 3, level.players, trace::create_contents( 1, 1, 1, 1, 1, 1, 1, 0, 0 ) );
+            self.ve_vg_now = self.ve_vg_hit[ "hittype" ] != "hittype_none";
+        }
+        if ( self.ve_vg_now != self.ve_vg_on )
+        {
+            self.ve_vg_on = self.ve_vg_now;
+            if ( self.ve_vg_on ) self val::set( "ve_valk_guard", "ads", 0 );
+            else self val::reset_all( "ve_valk_guard" );
+        }
+        waitframe();
+    }
+    self val::reset_all( "ve_valk_guard" );
+}
+
+function enhancements_sniper_use( streakinfo )
+{
+    if ( !isdefined( streakinfo.stowablestreakendtime ) )
+    {
+        streakinfo.stowablestreakendtime = gettime() + ( ( streakinfo.bundle.sniperbriefcaseduration ?? 35 ) + 4 ) * 1000;
+        self thread enhancements_sniper_timer( streakinfo );
+    }
+    self [[ level.ve_sniper_use ]]( streakinfo );
+}
+
+function enhancements_sniper_timer( streakinfo )
+{
+    level endon( #"game_ended" );
+    self endon( #"disconnect" );
+    streakinfo endon( "sat_ks_sniper_briefcase_mp_killstreak_ammo_used_all" );
+    if ( isdefined( level.killstreakbeginusefunc ) ) level [[ level.killstreakbeginusefunc ]]( streakinfo );
+    while ( isdefined( streakinfo.stowablestreakendtime ) && gettime() < streakinfo.stowablestreakendtime ) wait 0.25;
+    if ( !isdefined( streakinfo.stowablestreakendtime ) ) return;
+    streakinfo.stowablestreakendtime = undefined;
+    streakinfo notify( "sat_ks_sniper_briefcase_mp_killstreak_use_duration_expired" );
+}
+
+function enhancements_skewer_trigger( streakinfo )
+{
+    self endon( #"disconnect" );
+    self.ve_sk_targets = self enhancements_skewer_targets();
+    if ( self.ve_sk_targets.size == 0 )
+    {
+        self utility::callsharedfunc( #"hud", #"showerrormessage", %"killstreaks/skewer_failed_to_find_target" );
+        return false;
+    }
+    if ( isdefined( level.killstreaktriggeredfunc ) && !level [[ level.killstreaktriggeredfunc ]]( streakinfo ) ) return false;
+    if ( isdefined( level.killstreakbeginusefunc ) && !level [[ level.killstreakbeginusefunc ]]( streakinfo ) ) return false;
+    if ( !self killstreakdeploy::streakdeploy_dogesturedeploy( streakinfo, makeweapon( streakinfo.bundle.deployweaponname ) ) ) return false;
+    level thread enhancements_skewer_volley( self, streakinfo );
+    return true;
+}
+
+function enhancements_skewer_targets()
+{
+    self.ve_sk_open = [];
+    foreach ( zombie in getaiarray() )
+    {
+        if ( !isdefined( zombie ) || !isalive( zombie ) || !isagent( zombie ) ) continue;
+        if ( isdefined( zombie.team ) && isdefined( self.team ) && zombie.team == self.team ) continue;
+        if ( zombie.aicategory === "boss" || distancesquared( zombie.origin, self.origin ) > 16000000 ) continue;
+        if ( !trace::ray_trace_passed( zombie.origin + ( 0, 0, 80 ), zombie.origin + ( 0, 0, 1500 ), [ zombie ], trace::create_contents( 0, 1, 0, 1 ) ) ) continue;
+        self.ve_sk_open[ self.ve_sk_open.size ] = zombie;
+    }
+    self.ve_sk_picked = [];
+    while ( self.ve_sk_picked.size < 8 && self.ve_sk_open.size > 0 )
+    {
+        self.ve_sk_best = self.ve_sk_open[ 0 ];
+        foreach ( zombie in self.ve_sk_open )
+        {
+            if ( ( zombie.maxhealth ?? 0 ) > ( self.ve_sk_best.maxhealth ?? 0 ) ) self.ve_sk_best = zombie;
+        }
+        self.ve_sk_picked[ self.ve_sk_picked.size ] = self.ve_sk_best;
+        self.ve_sk_open = arrayremove( self.ve_sk_open, self.ve_sk_best );
+    }
+    return self.ve_sk_picked;
+}
+
+function enhancements_skewer_volley( owner, streakinfo )
+{
+    level endon( #"game_ended" );
+    owner endon( #"disconnect" );
+    owner.ve_sk_targets = owner enhancements_skewer_targets();
+    foreach ( zombie in owner.ve_sk_targets )
+    {
+        if ( isdefined( zombie ) && isalive( zombie ) ) level thread enhancements_skewer_missile( owner, streakinfo, zombie );
+        wait 0.3;
+    }
+    owner killstreak_utility::recordkillstreakendstats( streakinfo );
+    level callback::callback( #"killstreak_finish_use", { #streakinfo:streakinfo } );
+}
+
+function enhancements_skewer_missile( owner, streakinfo, zombie )
+{
+    level endon( #"game_ended" );
+    owner endon( #"disconnect" );
+    missile = utility::callsharedfunc( #"weapons", #"magicbullet", makeweapon( streakinfo.bundle.projectileweapon ), zombie.origin + ( 0, 0, 6000 ), zombie.origin, owner );
+    if ( !isdefined( missile ) ) return;
+    missile setentityowner( owner );
+    missile setotherent( owner );
+    missile.weapon_name = streakinfo.bundle.projectileweapon;
+    missile.team = owner.team;
+    missile.streakinfo = streakinfo;
+    missile.forceskipcorpse = 1;
+    missile missile_settargetent( zombie );
+    missile setscriptablepartstate( #"blades", #"open", 0 );
+    missile waittill( #"missile_impact", hitent, pos );
+    if ( !isdefined( pos ) ) return;
+
+    wreck = spawn( "script_model", pos + ( 0, 0, 25 ) );
+    wreck setmodel( streakinfo.bundle.skewerdstmodel );
+    wreck.angles = ( 90, 0, 0 );
+    wreck notsolid();
+    if ( isdefined( level._effect[ "skewer_impact_ground" ] ) ) playfx( utility::getfx( "skewer_impact_ground" ), pos, ( 0, 0, 1 ) );
+    foreach ( near in getaiarray() )
+    {
+        if ( !isdefined( near ) || !isalive( near ) || !isagent( near ) ) continue;
+        if ( isdefined( near.team ) && isdefined( owner.team ) && near.team == owner.team ) continue;
+        if ( distancesquared( near.origin, pos ) > 32400 ) continue;
+        near dodamage( 1000, pos, owner, wreck, "MOD_EXPLOSIVE", makeweapon( streakinfo.bundle.projectileweapon ) );
+    }
+    wreck thread enhancements_skewer_wreck_end();
+    wreck setscriptablepartstate( #"sfx/vfx", #"hit" );
+    wreck setscriptablepartstate( #"destroy", #"on" );
+}
+
+function enhancements_skewer_wreck_end()
+{
+    wait 3;
+    if ( isdefined( self ) ) self delete();
 }
 
 function enhancements_ks_multi_airstrike()
@@ -1737,7 +2231,10 @@ function enhancements_load_mask()
         if ( level.ve_parts.size != 2 || level.ve_parts[ 0 ] != "vegaenh" ) continue;
         level.ve_saved_mask = int( level.ve_parts[ 1 ] );
 
-        if ( level.ve_saved_mask < 0 || level.ve_saved_mask > 8191 ) { level.ve_saved_mask = undefined; continue; }
+        if ( level.ve_saved_mask < 0 || level.ve_saved_mask > 32767 ) { level.ve_saved_mask = undefined; continue; }
+        level.ve_xmas = int( level.ve_saved_mask / 16384 ) % 2;
+        level.ve_saved_mask = level.ve_saved_mask % 16384;
+        level.ve_pwinter = int( level.ve_saved_mask / 8192 ) % 2;
         level.ve_peekpkg = int( level.ve_saved_mask / 2048 ) % 2;
 
         level.ve_peekfm = int( level.ve_saved_mask / 1024 ) % 2;
@@ -1778,6 +2275,14 @@ function enhancements_settings( channel, value )
         if ( gettime() < ( self.ve_kc_last_notify ?? 0 ) ) return;
         self.ve_kc_last_notify = gettime() + 250;
         self enhancements_ks_craft_buy_index( int( value ) - 29500 );
+        return;
+    }
+    if ( channel == "perk_choice_purchase" && int( value ) > 32100 && int( value ) < 32164 )
+    {
+        if ( !self enhancements_peekfm_available( true ) || !isdefined( level.ve_fm_tracks ) || int( value ) - 32100 > level.ve_fm_tracks.size ) return;
+        if ( gettime() < ( self.ve_fm_pause_last ?? 0 ) ) return;
+        self.ve_fm_pause_last = gettime() + 1000;
+        enhancements_peekfm_play( int( value ) - 32100 );
         return;
     }
     if ( channel == "perk_choice_purchase" && int( value ) >= 30032 && int( value ) <= 32047 )
@@ -1835,7 +2340,6 @@ function enhancements_host_mask( mask )
     level.ve_ultra = int( mask / 64 ) % 2;
     level.ve_pap4 = int( mask / 128 ) % 2;
     level.ve_classic_pap = int( mask / 256 ) % 2;
-    level.ve_ks_crafting = int( mask / 512 ) % 2;
 }
 
 function enhancements_start_relics()
@@ -1866,8 +2370,9 @@ function enhancements_ks_crafting()
 
     level.ve_ks_craft_refs = [ "precision_airstrike", "napalm_strike", "multi_airstrike", "gas_strike",
         "missile_turret", "remote_robot", "sniper_drone", "hellstorm_missile",
-        "drone_formation_swarm", "vtol_warship", "skybreak", "gunship", "nuke", "zm_minj", "airdrop_escort" ];
-    level.ve_ks_craft_costs = [ 1000, 1250, 1500, 1500, 1250, 1500, 1750, 1750, 2000, 2500, 2500, 3000, 5000, 2500, 3000 ];
+        "drone_formation_swarm", "vtol_warship", "skybreak", "gunship", "nuke", "zm_minj", "airdrop_escort",
+        "valkyrie_rocket", "sniper_briefcase", "auto_drone", "skewer", "mega_death_machine_gun" ];
+    level.ve_ks_craft_costs = [ 1000, 1250, 1500, 1500, 1250, 1500, 1750, 1750, 2000, 2500, 2500, 3000, 5000, 2500, 3000, 1750, 1500, 2250, 1500, 3000 ];
     level.ve_kc_menu = purchasemenu::get_purchasemenu( #"crafting_table" );
     if ( !isdefined( level.ve_kc_menu ) || !isdefined( level.ve_kc_menu.items ) ) { return; }
     level.ve_kc_donor = undefined;
@@ -1992,17 +2497,18 @@ function enhancements_ks_craft_buy_index( menuindex )
     if ( !isdefined( level.ve_ks_craft_refs ) || !isdefined( level.ve_ks_craft_refs[ self.ve_kc_i ] ) ) { return 2; }
     self.ve_kc_cost = level.ve_ks_craft_costs[ self.ve_kc_i ];
     if ( !self currency::can_afford( #"salvage", self.ve_kc_cost ) ) { return 3; }
+    if ( !killstreaks::iskillstreakregistered( level.ve_ks_craft_refs[ self.ve_kc_i ] ) ) { return 2; }
 
     if ( istrue( level.ve_kd_ready ) )
     {
-        self enhancements_ks_drop_ported( undefined );
-        self enhancements_ks_drop_native( undefined );
+        if ( !self enhancements_ks_drop_ported( undefined ) ) { return 2; }
+        if ( !self enhancements_ks_drop_native( undefined ) ) { return 2; }
     }
     if ( isdefined( self killstreaks::getkillstreakinslot( 1 ) ) ) self killstreaks::removekillstreak( 1 );
 
-    if ( self ishost() || level.players.size == 1 ) { level.ve_held_last = level.ve_ks_craft_refs[ self.ve_kc_i ]; setdvar( @"vega_ks_held", level.ve_held_last ); }
     self.ve_kc_item = self killstreaks::awardkillstreak( level.ve_ks_craft_refs[ self.ve_kc_i ], "other", undefined, undefined, undefined, 1 );
-    if ( !isdefined( self.ve_kc_item ) ) { return 2; }
+    if ( !isdefined( self.ve_kc_item ) || !( self killstreaks::getkillstreakinslot( 1 ) === self.ve_kc_item ) ) { return 2; }
+    if ( self ishost() || level.players.size == 1 ) { level.ve_held_last = level.ve_ks_craft_refs[ self.ve_kc_i ]; setdvar( @"vega_ks_held", level.ve_held_last ); }
     self currency::sub_currency_amount( #"salvage", self.ve_kc_cost );
 
     return 1;
@@ -2036,7 +2542,6 @@ function enhancements_swap_arsenal( menulist )
                     target.items[ entry.tabitemindex ] = entry;
                     level.ve_old.items[ entry.globalindex ] = entry;
                     level.ve_ultra_row = "" + entry.globalindex + "," + bundle.cost;
-                    level.ve_ultra_icon = "" + bundle.image;
                     level.ve_ultra_index = entry.globalindex;
                     return true;
                 }
@@ -2069,7 +2574,6 @@ function enhancements_ultra_price()
 
 function enhancements_show_ultra()
 {
-    level.ve_ultra_fix = "off";
     if ( !istrue( level.ve_ultra ) ) return;
     level.ve_list = level.gametypebundle.purchasemenulist ?? level.gamemodebundle.purchasemenulist;
 
@@ -2077,7 +2581,6 @@ function enhancements_show_ultra()
     {
         nengine_store_set( "vega_enh", "arsenal_list", "" + level.ve_list );
         nengine_store_save( "vega_enh", "lists" );
-        level.ve_ultra_fix = "saved";
         return;
     }
 
@@ -2088,13 +2591,10 @@ function enhancements_show_ultra()
     }
     level.ve_hex = level.ve_seed;
     if ( level.ve_hex.size > 2 && getsubstr( level.ve_hex, 0, 2 ) == "#x" ) level.ve_hex = getsubstr( level.ve_hex, 2, level.ve_hex.size );
-    level.ve_i = 0;
     foreach ( cand in [ level.ve_seed, level.ve_hex, "hash_" + level.ve_hex, "#x" + level.ve_hex ] )
     {
-        if ( enhancements_swap_arsenal( getxhashasset( cand ) ) ) { level.ve_ultra_fix = "ok" + level.ve_i; return; }
-        level.ve_i++;
+        if ( enhancements_swap_arsenal( getxhashasset( cand ) ) ) return;
     }
-    level.ve_ultra_fix = "seed:" + level.ve_seed;
 }
 
 function enhancements_save_classic_pap_bundle()
@@ -2161,6 +2661,8 @@ function enhancements_run()
 {
     level endon( #"game_ended" );
     level utility::flag_wait_all( "StartGameTypeCallbackFinished", "zombie_perks_init_complete" );
+    level.ve_gt = game_utility::getgametype();
+    if ( isdefined( level.ve_gt ) && issubstr( level.ve_gt, "_r_mod" ) ) setdvar( @"scr_show_damage_numbers_zombies", 0 );
     if ( !level.zombie_perks_in_use ) return;
 
     enhancements_load_mask();
@@ -2169,8 +2671,13 @@ function enhancements_run()
     if ( istrue( level.ve_classic_pap ) && isdefined( level.gametypebundle ) )
     {
         level.gametypebundle.var_2a42ba6a1a4e260d = 1;
-        level.ve_pap_fix = ( level.ve_pap_fix ?? "?" ) + ( istrue( level.gametypebundle.var_2a42ba6a1a4e260d ) ? "+seq" : "+noseq" );
         level callback::add( "on_pap_machine_purchase", &enhancements_pap_mapname );
+        level.ve_mi = getactivemapinfobundle();
+        level.ve_cam_b = level.gametypebundle.packapunchbundle;
+        if ( isdefined( level.ve_mi ) && isdefined( level.ve_mi.packapunchbundle ) ) level.ve_cam_b = level.ve_mi.packapunchbundle;
+        if ( !isdefined( level.ve_cam_b ) && isdefined( level.gamemodebundle ) ) level.ve_cam_b = level.gamemodebundle.packapunchbundle;
+        if ( isdefined( level.ve_cam_b ) ) level.ve_cam_b = getscriptbundle( "packapunch:" + level.ve_cam_b );
+        if ( isdefined( level.ve_cam_b ) && isdefined( level.ve_cam_b.camolist ) ) level.pap_camos = level.ve_cam_b.camolist;
     }
 
     if ( !utility::issharedfuncdefined( #"game", #"returnobjectiveid" ) )
@@ -2192,6 +2699,8 @@ function enhancements_run()
     level thread enhancements_save_classic_pap_bundle();
     level thread enhancements_peekpkg_loop();
     level thread enhancements_peekfm_input();
+    level thread enhancements_pwinter();
+    level thread enhancements_xmas();
     level.ve_ticks = 0;
     while ( true )
     {
@@ -2206,6 +2715,7 @@ function enhancements_run()
         enhancements_peekfm_status();
         enhancements_ks_deploy_guard();
         enhancements_ks_device_protect();
+        enhancements_mi_operator();
         enhancements_ks_held();
         if ( !istrue( level.ve_kd_ready ) ) enhancements_ks_drop_install();
         else enhancements_ks_drop_watch();
@@ -2253,11 +2763,9 @@ function enhancements_run()
                 }
             }
             player.ve_use_now = player usebuttonpressed();
-            player.ve_reload_now = player reloadbuttonpressed();
             player.ve_ads_now = player adsbuttonpressed();
             player.ve_drop_now = istrue( player.ve_drop_requested );
             player.ve_pressed = player.ve_use_now && !istrue( player.ve_use );
-            player.ve_reload = player.ve_reload_now;
             player.ve_use = player.ve_use_now;
             player.ve_drop_requested = false;
             player.ve_alive = isalive( player ) && !istrue( player.inlaststand );
@@ -2449,17 +2957,19 @@ function enhancements_peekpkg_drop( position )
 
     level.ve_pkg_data = airdrop::getkillstreakcratedatabystreakname( "uav", 0 );
     level.ve_pkg_adb = level.streakglobals.streakbundles[ "airdrop" ];
-    if ( isdefined( level.ve_pkg_adb ) )
+    if ( isdefined( level.ve_pkg_adb ) && isdefined( level.ve_pkg_data ) )
     {
         level.ve_pkg_data.cratebasemodel = level.ve_pkg_adb.airdropcratebasemodel;
         if ( isdefined( level.ve_pkg_adb.var_80733e7476cf449e ) ) level.ve_pkg_data.crateclip = getent( level.ve_pkg_adb.var_80733e7476cf449e, #targetname );
     }
-    level.ve_pkg_crate = airdrop::dropcrate( level.ve_pkg_owner, level.ve_pkg_owner.team, "killstreak", level.ve_pkg_top, ( 0, randomint( 360 ), 0 ), position, level.ve_pkg_data, 1, undefined, level.ve_pkg_streakinfo );
+    level.ve_pkg_crate = undefined;
+    if ( isdefined( level.ve_pkg_data ) && isdefined( level.ve_pkg_owner ) )
+        level.ve_pkg_crate = airdrop::dropcrate( level.ve_pkg_owner, level.ve_pkg_owner.team, "killstreak", level.ve_pkg_top, ( 0, randomint( 360 ), 0 ), position, level.ve_pkg_data, 1, undefined, level.ve_pkg_streakinfo );
     if ( isdefined( level.ve_pkg_crate ) )
     {
 
         if ( !isdefined( level.ve_pkg_streakinfo.mpstreaksysteminfo ) ) level.ve_pkg_streakinfo.mpstreaksysteminfo = spawnstruct();
-        if ( istrue( level.ve_pkg_adb.var_ce0d70ea5df84ecb ) ) airdrop::function_4acf81c10675ced9( level.ve_pkg_crate, level.ve_pkg_streakinfo, level.ve_pkg_owner.team );
+        if ( isdefined( level.ve_pkg_adb ) && istrue( level.ve_pkg_adb.var_ce0d70ea5df84ecb ) ) airdrop::function_4acf81c10675ced9( level.ve_pkg_crate, level.ve_pkg_streakinfo, level.ve_pkg_owner.team );
         else airdrop::function_4df55287e8514eb2( level.ve_pkg_crate, level.ve_pkg_streakinfo );
         level.ve_pkg_crate.ve_peek = 1;
 
@@ -2578,15 +3088,14 @@ function enhancements_peekpkg_peeks()
     self.ve_peeks setscriptablepartstate( #"damage", #"alive", 0 );
 
     self.ve_peeks notsolid();
-    self thread enhancements_peekpkg_peeks_cleanup();
+    self.ve_peeks.ve_crate = self;
+    self.ve_peeks thread enhancements_peekpkg_peeks_cleanup();
 }
 
 function enhancements_peekpkg_peeks_cleanup()
 {
-    level.ve_cl_peeks = self.ve_peeks;
-
-    while ( isdefined( self ) ) wait 0.5;
-    if ( isdefined( level.ve_cl_peeks ) ) level.ve_cl_peeks delete();
+    while ( isdefined( self ) && isdefined( self.ve_crate ) ) wait 0.5;
+    if ( isdefined( self ) ) self delete();
 }
 
 function enhancements_peekpkg_capture( player )
@@ -2686,7 +3195,16 @@ function enhancements_peekfm_init_tracks()
         { #title:"Vicky Psarakis - No One There", #alias:"mus_slaylist_entry_22_intro", #seconds:284, #exclude_catalog:5 },
         { #title:"Malukah - Evencry", #alias:"mus_slaylist_entry_23_intro", #seconds:268, #exclude_catalog:6 },
         { #title:"Elena Siegman - Turn to Ashes", #alias:"mus_slaylist_entry_20_intro", #seconds:251, #exclude_catalog:4 },
-        { #title:"Megan Rice - Come Back Down", #alias:"mus_slaylist_entry_21_intro", #seconds:307, #exclude_catalog:7 }
+        { #title:"Megan Rice - Come Back Down", #alias:"mus_slaylist_entry_21_intro", #seconds:307, #exclude_catalog:7 },
+        { #title:"Malukah - Where Are We Going", #alias:"mus_startingroom_roundend_intro", #seconds:144 },
+        { #title:"Malukah - Always Running", #alias:"mus_startingroom_roundstart_intro", #seconds:356 },
+        { #title:"Brian Tuey - Samantha's Desire", #alias:"mus_startingroom_gameover_intro", #seconds:101 },
+        { #title:"Clark S. Nova - We All Fall Down", #alias:"mp_bodycount_tick_negative", #seconds:184 },
+        { #title:"Avenged Sevenfold - Shepherd of Fire", #alias:"mp_bodycount_tick_positive", #seconds:353 },
+        { #title:"Clark S. Nova - Carrion", #alias:"mus_slaylist_entry_6_intro", #seconds:257 },
+        { #title:"James McCawley - Love Song For a Deadman", #alias:"mus_zm_exfil_1_exit", #seconds:130 },
+        { #title:"Ultimis - Jingle Bells", #alias:"mus_slaylist_entry_8_intro", #seconds:119 },
+        { #title:"Sledges - Disgusting", #alias:"mus_slaylist_entry_1_intro", #seconds:211 }
     ];
     foreach ( track in custom_tracks )
     {
@@ -2724,7 +3242,7 @@ function enhancements_peekfm_publish()
     if ( self.ve_fm_ui === self.ve_fm_sent ) return;
     if ( self ishost() || level.players.size == 1 ) setdvar( @"vega_peekfm_picker", self.ve_fm_ui );
     else self setclientdvar( @"vega_peekfm_picker", self.ve_fm_ui );
-    self.ve_fm_code = self.ve_fm_ui == "ready" ? 1 : 0;
+    self.ve_fm_code = self.ve_fm_ui == "ready" ? 2000 + ( level.ve_fm_catalog ?? 0 ) % 100 : 0;
     if ( isdefined( self.ve_fm_ticket ) ) self.ve_fm_code = 2 + 16 * ( self.ve_fm_ticket % 64 ) + ( ( self.ve_fm_catalog ?? 0 ) % 16 );
     self setclientomnvar( "ui_killcam_killedby_attachment1", self.ve_fm_code );
     self.ve_fm_sent = self.ve_fm_ui;
@@ -2950,6 +3468,7 @@ function enhancements_send()
     if ( self.ve_omni_code == 0 ) self.ve_omni_code = self.vs_omni ?? 0;
     if ( self.ve_omni_code == 0 ) self.ve_omni_code = self.ve_kd_omni ?? 0;
     if ( self.ve_omni_code == 0 ) self.ve_omni_code = self.owc_omni ?? 0;
+    if ( self.ve_omni_code == 0 ) self.ve_omni_code = self.owc_portal_omni ?? 0;
     self.ve_omni_count = int( min( level.ve_count ?? 0, 511 ) );
     self.ve_omni_value = self.ve_omni_code + 4194304 * self.ve_omni_count;
     if ( isdefined( self.ve_omni_last ) && self.ve_omni_last == self.ve_omni_value ) return;
@@ -2960,4 +3479,315 @@ function enhancements_send()
     self.ve_omni_next = gettime() + 300;
     self.ve_omni_last = self.ve_omni_value;
     self setclientomnvar( "ui_killcam_killedby_operator_weapon_loot_id", self.ve_omni_value );
+}
+
+function enhancements_pwinter()
+{
+    level endon( #"game_ended" );
+    if ( !istrue( level.ve_pwinter ) || "" + level.mapname != "zm_sat_mantis" ) return;
+    utility::flag_wait( "timetravel_system_ready" );
+    while ( !isdefined( level.var_6781718da4f78d1c ) ) wait 0.1;
+    if ( level.var_6781718da4f78d1c.roundnumber != 1 || ( level.vmu_round ?? 1 ) > 1 || !isdefined( level.timetravel ) ) return;
+    if ( !utility::issharedfuncdefined( #"sat_timetravel", #"timetravel" ) ) return;
+    level.ve_pw_past = undefined;
+    foreach ( t in level.timetravel.timelines )
+    {
+        if ( t.name == "past" ) level.ve_pw_past = t;
+    }
+    if ( !isdefined( level.ve_pw_past ) ) return;
+
+    level.ve_pw_clear_prev = level.should_round_clear;
+    level.should_round_clear = &enhancements_pw_round_clear;
+    level.ve_pw_delay_prev = level.override_zombie_spawn_delay;
+    level.override_zombie_spawn_delay = &enhancements_pw_spawn_delay;
+    level.ve_pw_speed_prev = level.override_zombie_speed_set;
+    level.override_zombie_speed_set = &enhancements_pw_zombie;
+    level.ve_pw_speed = undefined;
+    level.ve_pw_round = 1;
+    level.ve_pw_t0 = gettime();
+    level.ve_pw_on = 1;
+    level.ve_pw_fired = 0;
+    level.ve_pw_placed = 0;
+    callback::add( #"player_spawned", &enhancements_pw_spawned );
+
+    while ( !istrue( level.ve_pw_placed ) )
+    {
+        foreach ( player in level.players )
+        {
+            if ( isdefined( player ) && istrue( player.hasspawned ) ) player enhancements_pw_place();
+        }
+        if ( !istrue( level.ve_pw_placed ) ) wait 0.05;
+    }
+    enhancements_pw_set_past();
+    level.ve_pw_t0 = gettime();
+    level.ve_pw_shown = 1;
+    level thread enhancements_pw_pump();
+    level thread enhancements_pw_timer();
+    level thread enhancements_pw_rift_hook();
+}
+
+function enhancements_pw_spawned( params )
+{
+    if ( istrue( level.ve_pw_on ) ) self enhancements_pw_place();
+}
+
+function enhancements_pw_place()
+{
+    if ( !isdefined( self ) || istrue( self.is_timetraveling ) ) return;
+    level.ve_pw_near = undefined;
+    foreach ( t in level.timetravel.timelines )
+    {
+        if ( !isdefined( level.ve_pw_near ) || distance( self.origin, t.origin ) < distance( self.origin, level.ve_pw_near.origin ) ) level.ve_pw_near = t;
+    }
+    if ( !isdefined( level.ve_pw_near ) || level.ve_pw_near == level.ve_pw_past ) return;
+    self setorigin( self.origin + ( level.ve_pw_past.origin - level.ve_pw_near.origin ) );
+    level.ve_pw_zone = zone_manager::get_zone_from_location( self.origin );
+    if ( isdefined( level.ve_pw_zone ) && !zone_manager::function_65305a611c6226d9( self.origin ) )
+        zone_manager::set_zone_enabled( level.ve_pw_zone.script_zone_name, 1 );
+    if ( !istrue( level.ve_pw_placed ) ) level.ve_pw_from = level.ve_pw_near;
+    level.ve_pw_placed = 1;
+}
+
+function enhancements_pw_set_past()
+{
+    if ( level.timetravel.timeline == level.ve_pw_past ) return;
+    level callback::callback( "pre_timetravel_done", {} );
+    level notify( #"pre_timetravel_done", level.ve_pw_past );
+    foreach ( entity in level.timetravel.timetravel_entities )
+    {
+        if ( !isdefined( entity ) || !isdefined( entity.timetravel ) || istrue( entity.is_timetraveling ) ) continue;
+        entity.origin = entity.origin + ( level.ve_pw_past.origin - level.ve_pw_from.origin );
+    }
+    level.timetravel.timeline = level.ve_pw_past;
+    level callback::callback( "timetravel_done", {} );
+    level notify( #"timetravel_done", level.ve_pw_past.name );
+}
+
+function enhancements_pw_nuke_spot()
+{
+    return ( 83667, -21919, 359 );
+}
+
+function enhancements_pw_host()
+{
+    foreach ( player in level.players )
+    {
+        if ( isdefined( player ) && player ishost() ) return player;
+    }
+    return level.players[ 0 ];
+}
+
+function enhancements_pw_pump()
+{
+    level endon( #"game_ended" );
+    level.ve_pw_tick = 0;
+    while ( istrue( level.ve_pw_on ) )
+    {
+        if ( level.var_a009ab14ee0d3223.state == 1 )
+            level.var_a009ab14ee0d3223.var_5c8829ccd69f3862 = level.var_a009ab14ee0d3223.zombiesspawnedthisround.size + 24;
+        level.ve_pw_round = 1 + int( ( gettime() - level.ve_pw_t0 ) / 10000 );
+        level.ve_pw_tick++;
+        if ( level.ve_pw_tick % 5 == 0 ) enhancements_pw_speed_all();
+        wait 0.2;
+    }
+}
+
+function enhancements_pw_stage()
+{
+    level.ve_pw_el = gettime() - level.ve_pw_t0;
+    if ( level.ve_pw_el >= 105000 ) return "super_sprint";
+    if ( level.ve_pw_el >= 65000 ) return "sprint";
+    if ( level.ve_pw_el >= 30000 ) return "run";
+    return undefined;
+}
+
+function enhancements_pw_speed_all()
+{
+    level.ve_pw_speed = enhancements_pw_stage();
+    if ( !isdefined( level.ve_pw_speed ) ) return;
+    foreach ( ai in zm_round_spawning::get_round_enemies() )
+    {
+        if ( !isdefined( ai ) || !isdefined( ai.ve_pw_speed ) || ai.ve_pw_speed == level.ve_pw_speed ) continue;
+        ai.ve_pw_speed = level.ve_pw_speed;
+        ai zombie_utils::function_a8ce00e0448cb6f0( ai.ve_pw_speed, "vega_pwinter", 50 );
+    }
+}
+
+function enhancements_pw_zombie()
+{
+    if ( isdefined( level.ve_pw_speed_prev ) ) self [[ level.ve_pw_speed_prev ]]();
+    else zm_round_spawning::set_spawned_zombies_move_speed( self, 3 );
+    if ( !istrue( level.ve_pw_on ) || !isdefined( self ) || !isalive( self ) ) return;
+    if ( self.aicategory === "normal" && ( self.subclass === "zombie_base" || self.subclass === "zombie_vermin" ) )
+    {
+        self.var_76a3d9c353b6fc50 = self.kiastring;
+        self.kiastring = #"zombie_task_kia";
+        if ( self.subclass == "zombie_base" ) self utility::scriptable_setpartstate( "base", "base_purple_eyes" );
+        else self utility::scriptable_setpartstate( "eyes", "purple_eyes" );
+        self callback::add( #"on_ai_killed", &enhancements_pw_killed );
+    }
+    if ( level.ve_pw_round > 1 ) self zombie_utils::set_zombie_round_difficulty( level.ve_pw_round );
+    self.ve_pw_speed = "walk";
+    if ( !isdefined( level.ve_pw_speed ) ) return;
+    self.ve_pw_speed = level.ve_pw_speed;
+    self zombie_utils::function_a8ce00e0448cb6f0( self.ve_pw_speed, "vega_pwinter", 50 );
+}
+
+function enhancements_pw_killed( params )
+{
+    if ( self.subclass === "zombie_base" ) self utility::scriptable_setpartstate( "base", "base_on" );
+    else if ( self.subclass === "zombie_vermin" ) self utility::scriptable_setpartstate( "eyes", "off" );
+}
+
+function enhancements_pw_spawn_delay( roundnumber, specialroundstruct )
+{
+    level.ve_pw_d = undefined;
+    if ( isdefined( level.ve_pw_delay_prev ) ) level.ve_pw_d = [[ level.ve_pw_delay_prev ]]( roundnumber, specialroundstruct );
+    if ( !istrue( level.ve_pw_on ) ) return level.ve_pw_d;
+    if ( !isdefined( level.ve_pw_d ) ) level.ve_pw_d = zm_round_spawning::get_zombie_spawn_delay_for_round( roundnumber, specialroundstruct );
+    level.ve_pw_f = 1 - ( gettime() - level.ve_pw_t0 ) / 400000;
+    if ( level.ve_pw_f < 0.25 ) level.ve_pw_f = 0.25;
+    return level.ve_pw_d * level.ve_pw_f;
+}
+
+function enhancements_pw_round_clear( roundnumber )
+{
+    if ( istrue( level.ve_pw_on ) ) return false;
+    if ( istrue( level.ve_pw_restart ) )
+    {
+        level.ve_pw_restart = 0;
+        return false;
+    }
+    if ( isdefined( level.ve_pw_clear_prev ) ) return [[ level.ve_pw_clear_prev ]]( roundnumber );
+    return true;
+}
+
+function enhancements_pw_rift_hook()
+{
+    level endon( #"game_ended" );
+    while ( !isdefined( level.scriptable_used_by_part_funcs ) || !isdefined( level.scriptable_used_by_part_funcs[ "base" ] ) || !isdefined( level.timewarps ) ) wait 0.5;
+    level.ve_pw_uses = level.scriptable_used_by_part_funcs[ "base" ];
+    level.scriptable_used_by_part_funcs[ "base" ] = [ &enhancements_pw_use ];
+    level.ve_pw_cost = level.timewarps.data.cost;
+    if ( istrue( level.ve_pw_on ) ) level.timewarps.data.cost = 0;
+}
+
+function enhancements_pw_use( instance, part, state, player, bypart, usestring )
+{
+    if ( istrue( level.ve_pw_on ) && !istrue( level.ve_pw_fired ) && isdefined( instance ) && instance.type === "sat_zm_timetravel_timewarp" )
+    {
+        if ( !istrue( instance.is_active ) || utility::flag( "timetravel_ongoing" ) ) return;
+        level.ve_pw_fired = 1;
+        foreach ( timewarp in level.timewarps.instances )
+        {
+            timewarp.is_active = 0;
+            timewarp setscriptablepartstate( "effects", "warping" );
+        }
+        level thread enhancements_pw_end();
+        return;
+    }
+    foreach ( func in level.ve_pw_uses )
+    {
+        if ( isdefined( func ) ) [[ func ]]( instance, part, state, player, bypart, usestring );
+    }
+}
+
+function enhancements_pw_end()
+{
+    level endon( #"game_ended" );
+    level.ve_pw_on = 0;
+    level.ve_pw_restart = 1;
+    level.var_a009ab14ee0d3223.var_5c8829ccd69f3862 = level.var_a009ab14ee0d3223.zombiesspawnedthisround.size;
+    zm_round_spawning::pause_round_spawning( 1, "vega_pwinter" );
+    level.ve_pw_host = enhancements_pw_host();
+    level.ve_pw_goal = enhancements_pw_nuke_spot();
+    if ( isdefined( level.ve_pw_host ) )
+    {
+        if ( !isdefined( level.ve_pw_goal ) ) level.ve_pw_goal = level.ve_pw_host.origin + anglestoforward( ( 0, level.ve_pw_host.angles[ 1 ], 0 ) ) * 3000;
+        level.ve_pw_host thread enhancements_nuke_run( undefined );
+    }
+    for ( level.ve_pw_count = 5; level.ve_pw_count > 0; level.ve_pw_count-- )
+    {
+        enhancements_pw_omni();
+        wait 1;
+    }
+    enhancements_pw_omni();
+    wait 4;
+    level.ve_pw_goal = undefined;
+    enhancements_pw_stop_song();
+    if ( level.timetravel.timeline.name != "future" )
+    {
+        level.timetravel.enabled = 1;
+        level utility::callsharedfunc( #"sat_timetravel", #"timetravel", undefined, {} );
+    }
+    level.ve_pw_shown = 0;
+    enhancements_pw_stop_song();
+    setomnvar( "ui_game_type_kill_value", 0 );
+    setomnvar( "ui_round_num", level.var_6781718da4f78d1c.roundnumber );
+    if ( isdefined( level.ve_pw_cost ) ) level.timewarps.data.cost = level.ve_pw_cost;
+    time_warps::activate();
+    zm_round_spawning::pause_round_spawning( 0, "vega_pwinter" );
+}
+
+function enhancements_pw_stop_song()
+{
+    level.ve_pw_music_off = 1;
+    foreach ( player in level.players )
+    {
+        if ( isdefined( player ) && !isbot( player ) ) player stoplocalsound( "mus_slaylist_entry_3_intro" );
+    }
+}
+
+function enhancements_pw_omni()
+{
+    level.ve_pw_secs = int( ( gettime() - level.ve_pw_t0 ) / 1000 ) % 80000;
+    setomnvar( "ui_game_type_kill_value", 500000 + 80000 * ( level.ve_pw_count ?? 0 ) + level.ve_pw_secs );
+}
+
+function enhancements_pw_timer()
+{
+    level endon( #"game_ended" );
+    while ( istrue( level.ve_pw_shown ) )
+    {
+        enhancements_pw_omni();
+        if ( gettime() >= ( level.ve_pw_song_next ?? 0 ) )
+        {
+            level.ve_pw_song_next = gettime() + 230000;
+            foreach ( player in level.players )
+            {
+                if ( isdefined( player ) ) player.ve_pw_song = undefined;
+            }
+        }
+        foreach ( player in level.players )
+        {
+            if ( !isdefined( player ) || isbot( player ) || istrue( player.ve_pw_song ) || istrue( level.ve_pw_music_off ) ) continue;
+            player.ve_pw_song = 1;
+            player stoplocalsound( "mus_slaylist_entry_3_intro" );
+            player playlocalsound( "mus_slaylist_entry_3_intro" );
+        }
+        wait 1;
+    }
+}
+
+function enhancements_xmas()
+{
+    level endon( #"game_ended" );
+    if ( !istrue( level.ve_xmas ) || !isdefined( level.bgb ) || !isdefined( level.bgb[ "holiday_cheer" ] ) ) return;
+    while ( true )
+    {
+        foreach ( player in level.players )
+        {
+            if ( isdefined( player ) && isalive( player ) ) player enhancements_xmas_cheer();
+        }
+        wait 2;
+    }
+}
+
+function enhancements_xmas_cheer()
+{
+    if ( !isdefined( self.bgb_enabled ) || isdefined( self.bgb_enabled[ "holiday_cheer" ] ) ) return;
+    self.bgb_enabled[ "holiday_cheer" ] = spawnstruct();
+    self.bgb_enabled[ "holiday_cheer" ].start_time = gettime();
+    self.bgb_enabled[ "holiday_cheer" ].time_left_at_start = 999999;
+    if ( isdefined( level.bgb[ "holiday_cheer" ].enable_func ) ) self thread [[ level.bgb[ "holiday_cheer" ].enable_func ]]();
 }

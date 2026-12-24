@@ -307,7 +307,8 @@ open = function(parent, controller)
     local pageCount = math.max(1, math.ceil(#mods / PER_PAGE))
     local page = math.min(math.max(tonumber(S.page) or 1, 1), pageCount)
     S.page = page
-    if not S.hidden then S.hidden = hideMenuUI(parent) end
+    if S.hidden and S.hiddenParent ~= parent then S.hidden = nil end
+    if not S.hidden then S.hidden, S.hiddenParent = hideMenuUI(parent), parent end
     local sw = screenWidth()
     local backdrop = make("UIElement")
     local okG, left = pcall(function() return parent:getCurrentGlobalRect() end)

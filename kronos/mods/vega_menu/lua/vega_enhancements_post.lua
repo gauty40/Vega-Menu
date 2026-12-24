@@ -12,6 +12,51 @@ if previous then
 end
 local S = { enabled = true }
 rawset(_G, "VegaEnhancements", S)
+S.hooks = rawget(_G, "VegaEnhancementsHooks") or {}
+rawset(_G, "VegaEnhancementsHooks", S.hooks)
+function S.hookOriginal(name, current)
+    local h = S.hooks[name]
+    if h and current == h.wrap then return h.orig end
+    return current
+end
+function S.hookSet(name, orig, wrap) S.hooks[name] = { orig = orig, wrap = wrap } end
+function S.pack(...) return { n = select("#", ...), ... } end
+function S.unpack(t) return (rawget(_G, "unpack") or table.unpack)(t, 1, t.n) end
+local PH = rawget(_G, "PMUHook")
+if type(PH) ~= "table" then
+    PH = { orig = setmetatable({}, { __mode = "k" }), stock = setmetatable({}, { __mode = "k" }) }
+    function PH.has(f, w)
+        for _ = 1, 64 do
+            if f == nil then return false end
+            if f == w or (type(w) == "table" and w[f]) then return true end
+            f = PH.orig[f]
+        end
+        return false
+    end
+    function PH.wrap(tbl, name, original, wrapper)
+        local stocks = PH.stock[tbl] or {}
+        PH.stock[tbl] = stocks
+        if stocks[name] == nil and PH.orig[original] == nil then stocks[name] = original end
+        local depth, guarded = 0, nil
+        local function finish(ok, ...)
+            depth = depth - 1
+            if not ok then error((...), 0) end
+            return ...
+        end
+        guarded = function(...)
+            if depth > 0 then
+                local stock = stocks[name]
+                if stock ~= nil and stock ~= guarded and not PH.has(stock, guarded) then return stock(...) end
+                return
+            end
+            depth = depth + 1
+            return finish(pcall(wrapper, ...))
+        end
+        PH.orig[guarded] = original
+        return guarded
+    end
+    rawset(_G, "PMUHook", PH)
+end
 local H = rawget(_G, "xhash")
 local function index(t, k) return t[k] end
 local function hindex(t, k) return t[H(k)] end
@@ -168,7 +213,7 @@ end
 local function loadMask()
     local value = tonumber((";" .. read("kronos_bo6_var")):match(";vegaenh=(%d+);"))
 
-    return value and value >= 0 and value <= 8191 and value % 4096 or 0
+    return value and value >= 0 and value <= 32767 and (value % 4096 + math.floor(value / 8192) * 8192) or 0
 end
 local function saveMask(mask)
     local parts = {}
@@ -181,6 +226,21 @@ end
 
 function S.themedButtons() return (";" .. read("kronos_bo6_var")):match(";pgtheme=1;") ~= nil end
 local function on(mask, bit) return math.floor(mask / bit) % 2 == 1 end
+function S.optOn(mask, option)
+    if type(option[2]) ~= "string" then return on(mask, option[2]) end
+    return (";" .. read("kronos_bo6_var") .. ";"):find(";" .. option[2] .. "=0;", 1, true) == nil
+end
+function S.optSave(mask, option)
+    local bit = option[2]
+    if type(bit) ~= "string" then return saveMask(mask + (on(mask, bit) and -bit or bit)) end
+    local value = S.optOn(mask, option) and "0" or "1"
+    local parts = {}
+    for entry in read("kronos_bo6_var"):gmatch("[^;]+") do
+        if entry:sub(1, #bit + 1) ~= bit .. "=" then parts[#parts + 1] = entry end
+    end
+    parts[#parts + 1] = bit .. "=" .. value
+    return write("kronos_bo6_var", table.concat(parts, ";") .. ";")
+end
 local function hideMenuUI(menu)
     local bg = rawget(_G, "BO7ZMMenuBackground") or {}
     local keep = {}
@@ -214,15 +274,20 @@ local OPTIONS = {
     { "ZOMBIE COUNTER", 1, "a counter of all enimies that count towards progressing the round. per player setting." },
     { "DROP POINTS", 2, "D-Pad down or L drops 500 essence or 1000 while aiming down sights. Host setting." },
     { "GAMBLER", 4, "A machine at spawn, costs 1k essence, interact with it once per round to trigger a random effect. host setting." },
-    { "BANK", 8, "a Bo2 Style bank with a set spawn on all standard maps; interact desposits 1k points, aim and interact to withdraw. Host setting." },
-    { "WEAPON LOCKER", 16, "a Bo2 style weapon locker with set spawns on all maps that allows you to store one weapon across matches; interact to store, aim and interact to withdraw. Host setting." },
+    { "BANK", 8, "a Bo2 Style bank with a set spawn on all standard maps; interact desposits 1k points, aim and interact to withdraw. Needs a mode with perks; in co-op the balance is saved on the host's PC. Host setting." },
+    { "WEAPON LOCKER", 16, "a Bo2 style weapon locker with set spawns on all maps that allows you to store one weapon across matches; interact to store, aim and interact to withdraw. Needs a mode with perks; in co-op the weapon is saved on the host's PC. Host setting." },
     { "GOLD ARMOR", 32, "enables golden armor in all modes. Host setting." },
     { "ULTRA RARITY", 64, "Enables Ultra rarity in all modes. host setting." },
     { "PAP 4", 128, "enables pap 4 in all modes. host setting." },
     { "CLASSIC PACK-A-PUNCH", 256, "Uses the \"classic\" pap mechanic from mr peeks mayhem. host setting." },
     { "Cut Killstreaks!", 512, "Adds most Multiplayer killstreaks to Zombies through the Crafting Table. This feature is still early in development. per Player Setting." },
-    { "93.5 PEEKS F.M.", 1024, "Places the map's music easter egg trigger at spawn; interact with it to play the map's easter egg song. per Player Setting." },
+    { "93.5 PEEKS F.M.", 1024, "Places the map's music easter egg trigger at spawn; interact with it to play the map's easter egg song. Host setting." },
     { "Peek Package!", 2048, "A care package drops at a random spot on the map using logic similar to Cursed Mr. Peeks spawns. It serves as an alternative to Mr. Peeks spawns in non-Cursed modes. Host setting." },
+    { "PARADOXICAL WINTER", 8192, "Paradox Junction only. You spawn in the past version of the map against purple TEDD trial zombies worth 10 points each. Round 1 never ends, zombie health goes up by a round every 10 seconds and they keep getting faster. Use the rift at spawn to set off a nuke, then you are sent to the destroyed version of the map and the match starts like normal. A timer shows how long you have survived. Host setting." },
+    { "CHRISTMAS", 16384, "Holiday Cheer stays active for every player the whole match, so zombies wear festive decorations. Host setting." },
+    { "THUNDERWALL", "vegatw", "Adds Thunderwall, a new ammo mod, to the Arsenal's ammo mod tab. Shots can send out a wall of air that kills and throws the zombies in front of you; special and elite zombies take heavy damage. Equip its augments in the Augments menu (Ammo Mods, Thunderwall). The host needs Vega too. per player setting." },
+    { "RING OF FIRE", "vegarof", "Adds the Ring of Fire Field Upgrade from Black ops Cold war to the game" },
+    { "EXTRA EQUIPMENT", "vegaeq", "Adds five lethals to the Crafting Table's lethal tab (Thermite, Claymore, Anti-Tank Mine, Guided Dart, Drill Charge) and a Smoke Grenade to the tactical tab. Zombies lose track of players standing in the smoke. The host needs Vega too. Host setting." },
 }
 
 function S.fingerprint(fns, seed)
@@ -255,6 +320,11 @@ local MUT = {
     { "KILL RULE", "Player damage only counts when it matches the rule.", choices = { "NORMAL", "HEADSHOTS ONLY", "MELEE ONLY", "EXPLOSIVES ONLY" } },
     { "STARTING SALVAGE", "Salvage each player has when they first spawn (0-100000).", num = { 0, 0, 100000, "", { 0, 250, 500, 1000, 2500, 5000, 10000 } } },
     { "DRUID STONE", "On: going down without a self revive kills you straight away, like the Druid Stone relic.", choices = { "OFF", "ON" } },
+    { "NO ROUND BREAK", "On: there is no break between rounds. The next round starts the moment the last zombie dies, so zombies never stop spawning.", choices = { "OFF", "ON" } },
+    { "AMMO BOXES", "Off: every ammo box on the map is switched off and can't be used.", choices = { "ON", "OFF" } },
+    { "NO HEALTH CAP", "Remove the health cap for all regular enemies, doesn't affect elites, specials or bosses.", choices = { "OFF", "ON" } },
+    { "ARSENAL", "Off: every Arsenal machine is switched off for the whole match, like the Cursed relic that disables it.", choices = { "ON", "OFF" } },
+    { "SPECIALS & ELITES", "Off: special and elite enemies never spawn. Rounds that would be special rounds send regular zombies instead.", choices = { "ON", "OFF" } },
 }
 local function mutDefault(m) return m.num and m.num[1] or 0 end
 
@@ -289,7 +359,7 @@ function S.saveMutations(vals)
         if not (entry:match("^vmut=") or entry:match("^vegamut=")) then parts[#parts + 1] = entry end
     end
     for i, m in ipairs(MUT) do if vals[i] ~= mutDefault(m) then changed = true end end
-    if changed then parts[#parts + 1] = "vmut=" .. table.concat(vals, ",", 1, #MUT) end
+    parts[#parts + 1] = "vmut=" .. (changed and table.concat(vals, ",", 1, #MUT) or "")
     return write("kronos_bo6_var", table.concat(parts, ";") .. ";")
 end
 
@@ -383,11 +453,16 @@ local function codeBar(backdrop, panel, title, hint, onCopy, onPaste, onField)
         call(R.button, "SetHandleMouse", visible)
     end
 
+    function B.index(row)
+        if row ~= 2 then return 1 end
+        return B.page or 2
+    end
     function B.show(parts)
         if type(parts) ~= "table" then parts = { parts } end
         B.count = #parts
+        if not B.page or B.page < 2 or B.page > #parts then B.page = 2 end
         for row, R in ipairs(B.rows) do
-            local v = parts[row]
+            local v = parts[B.index(row)]
             if v then call(R.shown, "setText", #v > 96 and (v:sub(1, 96) .. "...") or v) end
             if row > 1 then setRow(R, v ~= nil) end
         end
@@ -501,7 +576,7 @@ local function themeToggle(panel, reopen)
     local ok, _, toggle = pcall(tick, panel, 44, 158, reopen)
     return ok and toggle or function() return true end
 end
-local MUT_ROWS = 10
+local MUT_ROWS, MUT_PITCH, MUT_H = 12, 58, 52
 function S.openMutations(parent, controller, standalone)
     if S.panel then call(S.panel, "closeTree") end
     if not S.hidden then S.hidden = hideMenuUI(parent) end
@@ -593,7 +668,7 @@ function S.openMutations(parent, controller, standalone)
         elseif MUT[index].num and editor then
             local m = MUT[index]
             local col, row = pos[index].col, pos[index].row
-            editor.open(96 + col * 600 + 584 - 232, 152 + row * 72 + 14, 182, 42, vals[index] == m.num[1] and "" or tostring(vals[index]), function(typed)
+            editor.open(96 + col * 600 + 584 - 232, 152 + row * MUT_PITCH + (MUT_H - 42) / 2, 182, 42, vals[index] == m.num[1] and "" or tostring(vals[index]), function(typed)
                 if not typed then return end
                 local v = typed:gsub("[%s%%,]", "")
                 if v == "" or v:lower() == "default" then v = m.num[1] end
@@ -617,10 +692,10 @@ function S.openMutations(parent, controller, standalone)
     local function rowArrows(index, x, y)
         local vegaButton = get(rawget(_G, "BO7ZMMenuBackground"), "vegaButton")
         for _, a in ipairs({ { 584 - 266, "<", -1 }, { 584 - 46, ">", 1 } }) do
-            local built = type(vegaButton) == "function" and pcall(vegaButton, panel, a[2], x + a[1], y + 15, 30, 40, function() step(index, a[3]) end)
+            local built = type(vegaButton) == "function" and pcall(vegaButton, panel, a[2], x + a[1], y + 6, 30, 40, function() step(index, a[3]) end)
             if not built then
                 local arrow = make("UIButton")
-                position(arrow, x + a[1], y + 15, 30, 40)
+                position(arrow, x + a[1], y + 6, 30, 40)
                 rect(arrow, 0, 0, 30, 40, 0x05060a, 0.7)
                 for _, e in ipairs({ { 0, 0, 30, 1 }, { 0, 39, 30, 1 }, { 0, 0, 1, 40 }, { 29, 0, 1, 40 } }) do rect(arrow, e[1], e[2], e[3], e[4], SKIN.frame) end
                 centerText(bold(text(arrow, a[2], 0, 5, 30, 30)))
@@ -636,21 +711,21 @@ function S.openMutations(parent, controller, standalone)
         local col, row = math.floor((i - 1) / MUT_ROWS), (i - 1) % MUT_ROWS
         pos[i] = { col = col, row = row }
         local button, native, nativeLabel = gameButton(controller)
-        position(button, 96 + col * 600, 152 + row * 72, 584, 64)
+        position(button, 96 + col * 600, 152 + row * MUT_PITCH, 584, MUT_H)
         buttons[i] = button
-        skins[i] = skin(button, 584, 64, native)
+        skins[i] = skin(button, 584, MUT_H, native)
         local name = i == reset and "RESET ALL" or MUT[i][1]
-        labels[i] = nativeLabel or bold(text(button, name, 16, 18, 330, 30))
-        position(labels[i], 16, 18, 330, 30)
+        labels[i] = nativeLabel or bold(text(button, name, 16, 11, 330, 30))
+        position(labels[i], 16, 11, 330, 30)
         bold(labels[i])
         call(labels[i], "setText", name)
         call(labels[i], "SetFontSize", PT(21))
         skins[i].name = name
-        skins[i].textRect = { 16, 18, 330, 30 }
+        skins[i].textRect = { 16, 11, 330, 30 }
         skins[i].textSize = 21
         skins[i].align = 0
         if MUT[i] then
-            values[i] = text(button, "", 584 - 232, 18, 182, 30)
+            values[i] = text(button, "", 584 - 232, 11, 182, 30)
             call(values[i], "SetFontSize", PT(19))
             centerText(values[i])
         end
@@ -660,7 +735,7 @@ function S.openMutations(parent, controller, standalone)
         call(button, "registerEventHandler", "button_action", function() selected = index; action(index); return true end)
         call(panel, "addElement", button)
     end
-    for i, p in ipairs(pos) do if MUT[i] then rowArrows(i, 96 + p.col * 600, 152 + p.row * 72) end end
+    for i, p in ipairs(pos) do if MUT[i] then rowArrows(i, 96 + p.col * 600, 152 + p.row * MUT_PITCH) end end
     buttons[codeItem] = bar.button
     pos[codeItem] = { row = MUT_ROWS }
     call(bar.button, "registerEventHandler", "button_over", function() selected = codeItem; paint() end)
@@ -686,8 +761,8 @@ function S.openMutations(parent, controller, standalone)
 end
 
 local GUIDE = {
-    { "WELCOME", "The Vega mod restyles the in-game menus and adds an in-game HUD editor, quality of life features, in-game enhancements and Custom Mutations.\n\nPick a topic on the left to learn more about it. This guide is shown the first time you open the Zombies menu each time you start the game, and can be opened any time from the GUIDE button in the Enhancements menu." },
-    { "EDIT LAYOUT", "Choose the EDIT LAYOUT button in the Zombies menu to enter the layout editor. The editor allows you to move, resize and hide menu widgets and buttons.\n\nThe black toolbar allows you to change the current background, button themes and more! You can also edit the theme of each individual button. Press the DONE button to save your changes; your layout sticks between launches." },
+    { "WELCOME", "The Vega mod restyles the in-game menus and adds an in-game HUD editor, quality of life features, in-game enhancements and Custom Mutations.\n\nPick a topic on the left to learn more about it. This guide opens by itself only once, the first time you open the Zombies menu. After that, open it any time with the VEGA GUIDE button in the Zombies menu or the GUIDE button in the Enhancements menu." },
+    { "EDIT LAYOUT", "Choose the EDIT LAYOUT button in the Zombies menu to enter the layout editor. The editor allows you to move, resize and hide menu widgets and buttons.\n\nThe black toolbar allows you to change the current background, button themes and more! You can also edit the theme of each individual button. Press the APPLY button to save your changes; your layout sticks between launches." },
     { "BACKGROUNDS", "You can change between the default included backgrounds or add your own.\n\nTo add your own:\n1. Put an image in \"vega_menu\\backgrounds\", or for a video put the video into a folder inside it, e.g. \"vega_menu\\backgrounds\\yourfolderhere\". Videos require ffmpeg to be installed and can cause some frame drops. The video takes its fps from the folder name, i.e. \"background_30\" will run at 30fps.\n2. Launch Refresh Backgrounds.bat in the vega_menu folder to add your images/videos to the backgrounds list.\n3. Restart the game and the new options will appear in the layout editor.\n\nDisclaimer: video backgrounds are experimental and may cause issues, use at your own risk." },
     { "BUTTON STYLES", "Change the STYLE option in the layout editor to change the theme of all buttons. THEMED PANELS makes Vega specific pages use the themes as well (such as this page)." },
     { "HUD EDITOR", "In a match, open the pause menu and choose Edit HUD (BETA) to enter the HUD editor, which allows you to drag and drop HUD elements in a similar way to the menu editor." },
@@ -698,13 +773,24 @@ local GUIDE = {
     { "SHARE CODES", "The Enhancements menu has a share settings box at the bottom with two options that allow you to share your own custom menu styles/layouts. One option shares the layout (where buttons are on screen) and the other shares the style of the buttons.\n\nCustom Mutations also have their own share codes on their own page." },
     { "ONE WINDOW", "You can select the One Window Challenge map from the Survival map list. This will spawn you into Rex Infernus and teleport you shortly afterwards to the challenge map.\n\nYou are walled into a room with perks, GobbleGums, a box, armor, ammo and the Rampage Inducer with a single zombie spawn. Good luck." },
     { "CO-OP", "It is important that every player has the same version of Vega installed to prevent any possible issues. You can see your version in the bottom right of the screen." },
-    { "INFO", "This mod has been made over the course of a couple of weeks at this point. There will likely be bugs that I have missed despite a lot of testing, and there may also be incompatibilities with other mods.\n\nPlease report all bugs to me either in the Kronos Discord, a DM on Discord or on Twitter/X @gauty40. Feel free to send me footage and show off your own creations using the mod.\n\nA huge thank you to mar, tresop and everyone else who helped with testing the mod during development!" },
+    { "INFO", "This mod has been made over the course of a couple of weeks at this point. There will likely be bugs that I have missed despite a lot of testing, and there may also be incompatibilities with other mods.\n\nPlease report all bugs to me either in the Kronos Discord, a DM on Discord or on Twitter/X @gauty40. Feel free to send me footage and show off your own creations using the mod.\n\nA huge thank you to Mar, Tresop, Clavey, Mal and everyone else who helped with testing and development of the mod! Shout out to Beware The Six for the \"Damned BWT6\" menu music theme.\n\nA special shoutout to Mar for co-developing features and fixes for the 1.1.1 update." },
 }
 local GUIDE_ROWS = #GUIDE
-local function guideSeen() return (";" .. read("kronos_bo6_var")):match(";vguide=1;") ~= nil end
+local function guideSeen()
+    local cur = ";" .. read("kronos_bo6_var")
+    return cur:find(";vguide=1;", 1, true) ~= nil or cur:sub(-9) == ";vguide=1"
+end
+local function guideLaunchSet(value)
+    local out = {}
+    for entry in read("kronos_bo6_var"):gmatch("[^;]+") do if not entry:match("^vguide=") then out[#out + 1] = entry end end
+    out[#out + 1] = "vguide=" .. value
+    return write("kronos_bo6_var", table.concat(out, ";") .. ";")
+end
 local function markGuideSeen()
-    if guideSeen() then return end
-    write("kronos_bo6_var", read("kronos_bo6_var") .. "vguide=1;")
+    if guideSeen() or (";" .. read("kronos_bo6_var")):find(";vguide=", 1, true) then return end
+    local cur = read("kronos_bo6_var")
+    if cur ~= "" and cur:sub(-1) ~= ";" then cur = cur .. ";" end
+    write("kronos_bo6_var", cur .. "vguide=1;")
 end
 function S.openGuide(parent, controller, onClose)
     markGuideSeen()
@@ -717,7 +803,28 @@ function S.openGuide(parent, controller, onClose)
     local detailDesc = text(panel, "", 760, 216, 1060, 640)
     call(detailDesc, "SetFontSize", PT(22))
     call(detailDesc, "SetWordWrap", true)
-    text(panel, "Up / down to pick a topic. Back to close.", 96, 872, 1240, 30)
+    text(panel, "Up / down to pick a topic. Y / Triangle: show on launch. Back to close.", 96, 872, 1240, 30)
+    local toggleLaunch
+    local launchTick = get(rawget(_G, "BO7ZMMenuBackground"), "vegaButton")
+    if type(launchTick) == "function" then
+        local tick
+        local function tickText() return guideSeen() and "" or "\226\156\147" end
+        local lastToggle = -1000
+        toggleLaunch = function()
+            local ms = get(rawget(_G, "Engine"), "GetMilliseconds")
+            local now = type(ms) == "function" and ms() or 0
+            if now - lastToggle < 350 then return true end
+            lastToggle = now
+            guideLaunchSet(guideSeen() and "0" or "1")
+            if tick then call(tick.text, "setText", tickText()) end
+            return true
+        end
+        local okT, built = pcall(launchTick, panel, tickText(), 44, 24, 36, 32, toggleLaunch)
+        if okT and type(built) == "table" then
+            tick = built
+            text(panel, "SHOW ON LAUNCH", 92, 28, 300, 28)
+        end
+    end
     local buttons, labels, skins = {}, {}, {}
     local selected = 1
     local function close()
@@ -764,6 +871,7 @@ function S.openGuide(parent, controller, onClose)
     call(root, "registerEventHandler", "gamepad_button", function(_, event)
         if not event or event.down == false then return end
         if event.button == "secondary" then close(); return true end
+        if event.button == "alt2" and toggleLaunch then return toggleLaunch() end
         if event.button ~= "up" and event.button ~= "down" then return end
         selected = (selected - 1 + (event.button == "down" and 1 or -1)) % #GUIDE + 1
         takeFocus(buttons[selected], controller)
@@ -774,8 +882,27 @@ function S.openGuide(parent, controller, onClose)
     takeFocus(buttons[1], controller)
     paint()
 end
-function S.firstRunGuide(parent, controller)
-    if S.panel then return end
+function S.firstRunGuide(parent, controller, seenHere, tries)
+    if S.panel or read("vega_guide_session") == "1" then return end
+    tries = tries or 0
+    local raw = read("kronos_bo6_var")
+    if guideSeen() or seenHere then
+        local cur = read("kronos_bo6_var")
+        if not cur:match("vguide=1;$") or (";" .. cur):find(";vguidel=", 1, true) then
+            local out = {}
+            for entry in cur:gmatch("[^;]+") do if entry ~= "vguide=1" and not entry:match("^vguidel=") then out[#out + 1] = entry end end
+            out[#out + 1] = "vguide=1"
+            write("kronos_bo6_var", table.concat(out, ";") .. ";")
+        end
+        write("vega_guide_session", "1")
+        return
+    end
+    if not (";" .. raw):find(";vguide=", 1, true) and tries < 30 then
+        local timer = call(parent, "Wait", 500)
+        if timer then timer.onComplete = function() pcall(S.firstRunGuide, parent, controller, nil, tries + 1) end end
+        return
+    end
+    write("vega_guide_session", "1")
     S.openGuide(parent, controller)
 end
 
@@ -851,7 +978,7 @@ local function presetNames()
     return ok and type(list) == "table" and list or { "custom" }
 end
 local tintEnc, tintDec = listCodec({ "default", "ffffff", "a47bff", "ff7a2a", "f5c328", "ff4a4a", "5ee07a", "4aa8ff", "3cf0ff", "ff6ad5" })
-local musicEnc, musicDec = listCodec({ "default", "damned_bo2" })
+local musicEnc, musicDec = listCodec({ "default", "damned_bo2", "damned_bwt6" })
 local alignEnc, alignDec = listCodec({ "left", "right", "center" })
 local themeEnc, themeDec = listCodec({ "blue", "black" })
 local colourEnc, colourDec = listCodec({ "original", "purple", "blue", "cyan", "green", "orange", "red" })
@@ -981,6 +1108,11 @@ local function sharedStore()
         local k, v = entry:match("^([^=]+)=(.*)$")
         if k and shareKey(k) and store[k] == nil then store[k] = v end
     end
+    local bgGet = get(rawget(_G, "BO7ZMMenuBackground"), "storeGet")
+    if store.zmpos == nil and type(bgGet) == "function" then
+        local ok, v = pcall(bgGet, "zmpos")
+        if ok and v ~= nil then store.zmpos = v end
+    end
     for _, d in ipairs(LAYOUT_DEFAULTS) do if store[d[1]] == nil then store[d[1]] = d[2] end end
     if store.btnstyle == nil then store.btnstyle = "auto" end
     return store
@@ -1081,6 +1213,11 @@ function S.storeShared(incoming)
     local n = 0
     for _ in pairs(incoming) do n = n + 1 end
     if n == 0 then return nil, "no Vega settings in that code" end
+    local bgSet = get(rawget(_G, "BO7ZMMenuBackground"), "storeSet")
+    if incoming.zmpos ~= nil and type(bgSet) == "function" then
+        local ok, saved = pcall(bgSet, "zmpos", incoming.zmpos)
+        if ok and saved then incoming.zmpos = nil end
+    end
     local out = {}
     for entry in read("kronos_bo6_var"):gmatch("[^;]+") do
         local k = entry:match("^([^=]+)=")
@@ -1133,6 +1270,46 @@ function S.open(parent, controller)
     local share = #OPTIONS + 1
     local selected, lastCol = 1, 0
     local editor
+    local fmPopup, paint
+    local function applyOption(index)
+        if S.optSave(loadMask(), OPTIONS[index]) then
+            call(status, "setText", "Saved.")
+            S.sendIn = 0
+            paint()
+        else call(status, "setText", "Could not save the setting.") end
+    end
+    local function closeFmPopup()
+        if fmPopup then call(fmPopup, "closeTree"); fmPopup = nil end
+    end
+    local function acceptFmPopup(index)
+        closeFmPopup()
+        if not on(loadMask(), 1024) then applyOption(index) end
+        call(buttons[index], "processEvent", { name = "gain_focus", controller = controller })
+        return true
+    end
+    local function showFmPopup(index)
+        closeFmPopup()
+        local box = make("UIElement")
+        position(box, 560, 330, 800, 330)
+        call(box, "SetPriority", 1200)
+        rect(box, 0, 0, 800, 330, SKIN.fill, 0.97)
+        for _, e in ipairs({ { 0, 0, 800, 2 }, { 0, 328, 800, 2 }, { 0, 0, 2, 330 }, { 798, 0, 2, 330 } }) do rect(box, e[1], e[2], e[3], e[4], SKIN.frameFocus) end
+        local title = bold(text(box, "ATTENTION!", 0, 28, 800, 50))
+        call(title, "SetFontSize", PT(38))
+        call(title, "SetRGB", SKIN.warn)
+        centerText(title)
+        local body = text(box, "The music player WILL NOT WORK unless you move the audio files from inside kronos/mods/vega_menu into kronos/assets/Audio", 60, 100, 680, 120)
+        call(body, "SetFontSize", PT(24))
+        call(body, "SetWordWrap", true)
+        centerText(body)
+        call(panel, "addElement", box)
+        fmPopup = box
+        local vb = get(rawget(_G, "BO7ZMMenuBackground"), "vegaButton")
+        if type(vb) == "function" then
+            local okA, accept = pcall(vb, box, "ACCEPT", 300, 250, 200, 44, function() acceptFmPopup(index) end)
+            if okA and type(accept) == "table" then call(accept.element, "processEvent", { name = "gain_focus", controller = controller }) end
+        end
+    end
     local function close()
         call(backdrop, "closeTree")
         S.panel = nil
@@ -1148,10 +1325,10 @@ function S.open(parent, controller)
         local okG, built = pcall(vegaButton, panel, "GUIDE", 1640, 104, 180, 40, openGuide)
         if okG and type(built) == "table" then guideButton = built end
     end
-    local function paint()
+    paint = function()
         local mask = loadMask()
         for i, option in ipairs(OPTIONS) do
-            local enabled = on(mask, option[2])
+            local enabled = S.optOn(mask, option)
             call(labels[i], "setText", option[1])
             call(states[i], "setText", enabled and "ON" or "OFF")
             call(states[i], "SetRGB", enabled and SKIN.frameFocus or SKIN.off)
@@ -1172,9 +1349,11 @@ function S.open(parent, controller)
             call(detailState, "setText", "")
             call(detailDesc, "setText", "Your Vega settings code (menu, HUD layout, button style, backgrounds and enhancements; not other mods' settings or mutations, which have their own code). Copy it with Ctrl+A, Ctrl+C to share. To use a friend's code, paste it with Ctrl+V and press Enter. Reopen the menus (or luireload) to see every change.")
         elseif option then
-            local enabled = on(mask, option[2])
+            local enabled = S.optOn(mask, option)
             call(detailName, "setText", option[1])
-            call(detailState, "setText", (enabled and "ENABLED" or "DISABLED") .. "  |  " .. optionScope(option) .. " SETTING")
+            local storageOff = (option[2] == 8 or option[2] == 16) and read("vega_storage_status") == "off_no_perks"
+            call(detailState, "setText", (enabled and "ENABLED" or "DISABLED") .. "  |  " .. optionScope(option) .. " SETTING"
+                .. (storageOff and "  |  OFF LAST MATCH: NO PERKS" or ""))
             call(detailState, "SetRGB", enabled and SKIN.frameFocus or SKIN.off)
             call(detailDesc, "setText", option[3])
         else
@@ -1204,17 +1383,23 @@ function S.open(parent, controller)
         row = row or 1
         bar.editing(true, row)
         local r = bar.rows[row].rect
-        editor.open(r[1], r[2], r[3], r[4], prefill or S.shareParts(shownCode())[row] or "", function(code)
+        editor.open(r[1], r[2], r[3], r[4], prefill or S.shareParts(shownCode())[bar.index(row)] or "", function(code)
             bar.editing(false, row)
             applyShare(code)
         end)
     end
     copyCode = function(row)
         local parts = S.shareParts(shownCode())
-        local ok = parts[row] and copyText(parts[row])
+        local at = bar.index(row)
+        local ok = parts[at] and copyText(parts[at])
         if not ok then call(status, "setText", "Copy failed."); return end
         call(status, "setText", #parts == 1 and ((S.shareKind == "layout" and "Layout" or "Settings") .. " code copied to the clipboard.")
-            or ("Copied box " .. row .. " of " .. #parts .. ". A friend pastes each box into either box, in any order."))
+            or ("Copied part " .. at .. " of " .. #parts .. ". A friend pastes each part into either box, in any order."
+                .. (#parts > 2 and row == 2 and " The second box now shows the next part." or "")))
+        if #parts > 2 and row == 2 then
+            bar.page = at >= #parts and 2 or at + 1
+            bar.show(parts)
+        end
     end
     pasteCode = function(row)
         local clip = clipboardText()
@@ -1254,14 +1439,9 @@ function S.open(parent, controller)
         call(button, "setFocusable", true)
         call(button, "registerEventHandler", "button_over", function() selected = index; lastCol = col; paint() end)
         call(button, "registerEventHandler", "button_action", function()
-
-            local mask, bit = loadMask(), OPTIONS[index][2]
-            local nextMask = mask + (on(mask, bit) and -bit or bit)
-            if saveMask(nextMask) then
-                call(status, "setText", "Saved.")
-                S.sendIn = 0
-                paint()
-            else call(status, "setText", "Could not save the setting.") end
+            if fmPopup then return true end
+            if OPTIONS[index][2] == 1024 and not on(loadMask(), 1024) then showFmPopup(index); return true end
+            applyOption(index)
             return true
         end)
         call(panel, "addElement", button)
@@ -1276,9 +1456,16 @@ function S.open(parent, controller)
     end
 
     editor = makeEditor(panel, controller)
-    call(root, "registerEventHandler", "button_secondary", function() close(); return true end)
+    call(root, "registerEventHandler", "button_secondary", function() if fmPopup then closeFmPopup() else close() end; return true end)
     call(root, "registerEventHandler", "gamepad_button", function(_, event)
         if not event or event.down == false then return end
+        if fmPopup then
+            if event.button == "primary" then
+                for i, option in ipairs(OPTIONS) do if option[2] == 1024 then return acceptFmPopup(i) end end
+            end
+            if event.button == "secondary" then closeFmPopup() end
+            return true
+        end
         if event.button == "secondary" then close(); return true end
         if event.button == "alt2" then return toggleTheme() end
         if event.button == "alt1" then openGuide(); return true end
@@ -1294,10 +1481,11 @@ function S.open(parent, controller)
     call(buttons[1], "processEvent", { name = "gain_focus", controller = controller })
     paint()
 end
+S.MENU_NAMES = { "ZMArsenalMenu", "zmarsenalmenu", "ZMCraftingMenu" }
 local function menuOpen()
     local check = get(get(rawget(_G, "LUI"), "FlowManager"), "IsInStack")
     if type(check) ~= "function" then return false end
-    for _, name in ipairs({ "ZMArsenalMenu", "zmarsenalmenu", "ZMCraftingMenu" }) do
+    for _, name in ipairs(S.MENU_NAMES) do
         local ok, open = pcall(check, name)
         if ok and (open == true or open == 1) then return true end
     end
@@ -1342,6 +1530,15 @@ local CUSTOM_SONGS = {
     { "Malukah - Evencry", 6 },
     { "Elena Siegman - Turn to Ashes", 4 },
     { "Megan Rice - Come Back Down", 7 },
+    { "Malukah - Where Are We Going" },
+    { "Malukah - Always Running" },
+    { "Brian Tuey - Samantha's Desire" },
+    { "Clark S. Nova - We All Fall Down" },
+    { "Avenged Sevenfold - Shepherd of Fire" },
+    { "Clark S. Nova - Carrion" },
+    { "James McCawley - Love Song For a Deadman" },
+    { "Ultimis - Jingle Bells" },
+    { "Sledges - Disgusting" },
 }
 for catalog, songs in ipairs(SONG_CATALOGS) do
     for _, track in ipairs(CUSTOM_SONGS) do
@@ -1354,22 +1551,28 @@ local function pickerState()
     local ok, code = false, 0
     if type(omnvar) == "function" then ok, code = pcall(omnvar, 0, "ui_killcam_killedby_attachment1") end
     code = ok and tonumber(code) or 0
-    if code == 1 then return "ready" end
-    if code >= 2 then return math.floor((code - 2) / 16) .. "|" .. ((code - 2) % 16) end
+    if code == 1 or (code >= 2000 and code < 2100) then return "ready" end
+    if code >= 2 and code < 2000 then return math.floor((code - 2) / 16) .. "|" .. ((code - 2) % 16) end
     return read("vega_peekfm_picker")
+end
+
+local function pauseCatalog()
+    local omnvar = get(rawget(_G, "Game"), "getomnvar")
+    local ok, code = false, 0
+    if type(omnvar) == "function" then ok, code = pcall(omnvar, 0, "ui_killcam_killedby_attachment1") end
+    code = ok and tonumber(code) or 0
+    if code >= 2000 and code < 2100 then return code - 2000 end
 end
 
 local function sendSongPicker(ticket, action)
     local notify = get(rawget(_G, "Engine"), "NotifyServer")
+    if ticket == "P" then
+        if action < 2 or type(notify) ~= "function" then return false end
+        return pcall(notify, "perk_choice_purchase", 32100 + action - 1)
+    end
     if type(notify) == "function" then
         return pcall(notify, "perk_choice_purchase", 30000 + ticket * 32 + action)
     end
-end
-
-function S.queuePauseSongPicker()
-    if not S.enabled or pickerState() ~= "ready" then return false end
-    S.pauseSongPickerTicks = 20
-    return true
 end
 
 local function songPickerMenuOpen()
@@ -1435,7 +1638,10 @@ local function songPickerInput(picker, event, name)
         selectSong(picker, (picker.choice - 1 + delta) % #picker.songs + 1)
     end
     local function play(choice)
-        if sendSongPicker(picker.ticket, choice + 1) then picker.finishing = true end
+        if sendSongPicker(picker.ticket, choice + 1) then
+            picker.finishing = true
+            if picker.ticket == "P" then S.closeSongPicker() end
+        end
     end
     if name == "gamepad_button" then
         local button = picker.inputButtons[event.button] or event.button
@@ -1574,7 +1780,22 @@ local function showSongPicker(root, ticket, songs)
     if not pcall(keycatch, view, picker.controller, true) then S.closeSongPicker(0) end
 end
 
+function S.openPauseSongPicker()
+    local catalog = pauseCatalog()
+    local songs = catalog and SONG_CATALOGS[catalog]
+    if not S.enabled or not songs or #songs == 0 then return false end
+    local getRoot = get(rawget(_G, "LUI"), "GetRoot")
+    local ok, root = false, nil
+    if type(getRoot) == "function" then ok, root = pcall(getRoot) end
+    if not ok or not root then return false end
+    if S.songPicker then S.closeSongPicker(0) end
+    S.songDismissed = nil
+    showSongPicker(root, "P", songs)
+    return S.songPicker ~= nil
+end
+
 local function syncSongPicker(root, hidden)
+    if S.songPicker and S.songPicker.ticket == "P" then return end
     local ticket, catalog = pickerState():match("^(%d+)|(%d+)$")
     if not ticket then
         S.closeSongPicker()
@@ -1607,7 +1828,7 @@ local function syncSongPicker(root, hidden)
     end
 end
 
-local STORAGE_NOTICES = { "BANK: Not enough stored Essence", "BANK: Withdrew 1000 Essence", "BANK: Full", "BANK: You need 1000 Essence", "BANK: Deposited 1000 Essence", "LOCKER: Retrieve the stored weapon first", "LOCKER: Keep another primary weapon before storing", "LOCKER: Special and melee weapons cannot be stored", "LOCKER: Weapon stored for a later match", "LOCKER: Empty", "LOCKER: Invalid saved weapon; nothing changed", "LOCKER: Weapon unavailable on this map", "LOCKER: You already carry this weapon", "LOCKER: Hold a primary weapon to replace", "LOCKER: Retrieval cancelled; weapon remains stored", "LOCKER: Could not give weapon; still stored", "LOCKER: Weapon retrieved" }
+local STORAGE_NOTICES = { "BANK: Not enough stored Essence", "BANK: Withdrew 1000 Essence", "BANK: Full", "BANK: You need 1000 Essence", "BANK: Deposited 1000 Essence", "LOCKER: Retrieve the stored weapon first", "LOCKER: Keep another primary weapon before storing", "LOCKER: Special and melee weapons cannot be stored", "LOCKER: Weapon stored for a later match", "LOCKER: Empty", "LOCKER: Invalid saved weapon; nothing changed", "LOCKER: Weapon unavailable on this map", "LOCKER: You already carry this weapon", "LOCKER: Hold a primary weapon to replace", "LOCKER: Retrieval cancelled; weapon remains stored", "LOCKER: Could not give weapon; still stored", "LOCKER: Weapon retrieved", "BANK: Could not save; nothing changed", "BANK: Could not save; Essence returned", "LOCKER: Could not save; weapon kept", "LOCKER: Weapon retrieved, but the locker could not be saved", "BANK: Essence at maximum; nothing changed" }
 local GAMBLER_RESULTS = { "+3000 ESSENCE", "+5000 ESSENCE", "AMMO REFILLED", "RANDOM PERK", "LOST HALF YOUR ESSENCE", "NOTHING THIS TIME", "NOT ENOUGH ESSENCE (1000 REQUIRED)" }
 
 local KS_CRAFT = {
@@ -1626,7 +1847,12 @@ local KS_CRAFT = {
     { ref = "nuke", name = "NUKE", cost = 5000 },
 
     { ref = "zm_minj", name = "MUTANT INJECTION", cost = 2500 },
-    { ref = "airdrop_escort", name = "ESCORT HELO", cost = 3000 }
+    { ref = "airdrop_escort", name = "ESCORT HELO", cost = 3000 },
+    { ref = "valkyrie_rocket", name = "VALKYRIE", cost = 1750 },
+    { ref = "sniper_briefcase", name = "SNIPER BRIEFCASE", cost = 1500 },
+    { ref = "auto_drone", name = "STRATEGIC BOMBER", cost = 2250 },
+    { ref = "skewer", name = "SKEWER", cost = 1500 },
+    { ref = "mega_death_machine_gun", name = "MEGA DEATH MACHINE", cost = 3000 }
 }
 local KS_ICON = {
     precision_airstrike = "hud_icon_killstreak_airstrike",
@@ -1647,7 +1873,12 @@ local KS_ICON = {
     drone_formation_swarm = "sat_ui_icon_scorestreak_drone_swarm",
     vtol_warship = "sat_ui_icon_scorestreak_vtol_buzzard",
     skybreak = "sat_ui_icon_scorestreak_drone_skybreak",
-    gunship = "sat_ui_icon_scorestreak_gunship_dreadnought"
+    gunship = "sat_ui_icon_scorestreak_gunship_dreadnought",
+    valkyrie_rocket = "sat_ui_icon_scorestreak_valkyrie",
+    sniper_briefcase = "sat_ui_icon_scorestreak_sniper_suitcase",
+    auto_drone = "sat_ui_icon_scorestreak_stealth",
+    skewer = "sat_ui_icon_scorestreak_skewer",
+    mega_death_machine_gun = "sat_ui_icon_scorestreak_death_machine"
 }
 local function interactPrompt()
     local el = S.ksPromptEl
@@ -1824,23 +2055,30 @@ local function installKillstreakCraftingUI()
             utils = loaded["ui.utils.purchasemenuutils"] or loaded["purchasemenuutils"]
         end
     end
-    local original = utils and utils.setuptabinfostruct
-    local originalMenu = utils and utils.setupmenutabinfo
+    local original = utils and S.hookOriginal("setuptabinfostruct", utils.setuptabinfostruct)
+    local originalMenu = utils and S.hookOriginal("setupmenutabinfo", utils.setupmenutabinfo)
     if type(original) ~= "function" and type(originalMenu) ~= "function" then
         return
     end
-    S.craftUIOriginal = original
     if type(original) == "function" then
-        utils.setuptabinfostruct = function(menuref, tabasset, offset)
-            return craftSupportTab(original(menuref, tabasset, offset))
+        local wrap = function(...)
+            local res = S.pack(original(...))
+            if S.enabled then pcall(craftSupportTab, res[1]) end
+            return S.unpack(res)
         end
+        wrap = PH.wrap(utils, "setuptabinfostruct", original, wrap)
+        utils.setuptabinfostruct = wrap
+        S.hookSet("setuptabinfostruct", original, wrap)
     end
     if type(originalMenu) == "function" then
-        utils.setupmenutabinfo = function(menuref)
-            local tabs = originalMenu(menuref)
-            for _, tab in ipairs(tabs or {}) do craftSupportTab(tab) end
-            return tabs
+        local wrap = function(...)
+            local res = S.pack(originalMenu(...))
+            if S.enabled then pcall(function() for _, tab in ipairs(res[1] or {}) do craftSupportTab(tab) end end) end
+            return S.unpack(res)
         end
+        wrap = PH.wrap(utils, "setupmenutabinfo", originalMenu, wrap)
+        utils.setupmenutabinfo = wrap
+        S.hookSet("setupmenutabinfo", originalMenu, wrap)
     end
     S.craftUIInstalled = true
 end
@@ -1848,17 +2086,17 @@ end
 local function installCraftVisibility()
     if S.craftVisInstalled then return end
     local utils = rawget(_G, "PurchaseMenuUtils")
-    local original = get(utils, "updatetabitemvisibility")
+    local original = S.hookOriginal("updatetabitemvisibility", get(utils, "updatetabitemvisibility"))
     if type(original) ~= "function" then return end
-    local wrapped = function(controller, tab)
+    local body = function(controller, tab, ...)
         if type(tab) == "table" and not get(tab, "vegaKillstreaksAdded") then pcall(craftSupportTab, tab) end
-        if type(tab) ~= "table" or not get(tab, "vegaKillstreaksAdded") then return original(controller, tab) end
+        if type(tab) ~= "table" or not get(tab, "vegaKillstreaksAdded") then return false end
 
         tab.visibleitems = nil
         if type(H) == "function" then pcall(function() tab[H("visibleitems")] = nil end) end
-        pcall(original, controller, tab)
+        local res = S.pack(pcall(original, controller, tab, ...))
         local all = get(tab, "items")
-        if type(all) ~= "table" then return end
+        if type(all) ~= "table" then return true, res end
         local ours, visible = {}, {}
         for i, item in ipairs(all) do
             if type(item) == "table" and get(item, "vegaKillstreakRef") then
@@ -1874,19 +2112,31 @@ local function installCraftVisibility()
 
         tab.visibleitems = visible
         if type(H) == "function" then pcall(function() tab[H("visibleitems")] = visible end) end
+        return true, res
     end
+    local wrapped = function(controller, tab, ...)
+        if S.enabled then
+            local ok, handled, res = pcall(body, controller, tab, ...)
+            if ok and handled then
+                if res[1] then return (rawget(_G, "unpack") or table.unpack)(res, 2, res.n) end
+                return
+            end
+        end
+        return original(controller, tab, ...)
+    end
+    wrapped = PH.wrap(utils, "updatetabitemvisibility", original, wrapped)
     utils.updatetabitemvisibility = wrapped
     if type(H) == "function" then pcall(function() utils[H("updatetabitemvisibility")] = wrapped end) end
+    S.hookSet("updatetabitemvisibility", original, wrapped)
     S.craftVisInstalled = true
 end
 
 local function installHeldStreakIcon()
     if S.heldIconInstalled then return end
     local streak = rawget(_G, "STREAK")
-    local origDpad, byIndex = get(streak, "GetDPadIcon"), get(streak, "getbundlebyindex")
+    local origDpad, byIndex = S.hookOriginal("GetDPadIcon", get(streak, "GetDPadIcon")), get(streak, "getbundlebyindex")
     if type(origDpad) ~= "function" or type(byIndex) ~= "function" then return end
-    local wDpad = function(bundle, ...)
-        local icon = origDpad(bundle, ...)
+    local body = function(icon)
         local custom = S.enabled and KS_ICON[S.held or ""]
         if not custom then return icon end
         local getOmnvar = get(rawget(_G, "Game"), "getomnvar")
@@ -1896,8 +2146,17 @@ local function installHeldStreakIcon()
         if okB and slotBundle and origDpad(slotBundle) == icon then return custom end
         return icon
     end
+    local wDpad = function(...)
+        local res = S.pack(origDpad(...))
+        if S.enabled then
+            local ok, icon = pcall(body, res[1])
+            if ok and icon ~= nil then res[1] = icon end
+        end
+        return S.unpack(res)
+    end
     streak.GetDPadIcon = wDpad
     if type(H) == "function" then pcall(function() streak[H("GetDPadIcon")] = wDpad end) end
+    S.hookSet("GetDPadIcon", origDpad, wDpad)
     S.heldIconInstalled = true
 end
 local function findArsenalMenu(root, findLegendary)
@@ -1911,6 +2170,24 @@ local function findArsenalMenu(root, findLegendary)
             local ok, data = pcall(call,node,"getbuttondata")
             if ok and tonumber(get(data,"tier")) == 4 then return node end
         elseif tostring(id):lower() == "zmarsenalmenu" or (key and id == key) then return node end
+        local child = call(node, "getFirstChild")
+        while child and not seen[child] do
+            seen[child] = true
+            pending[#pending + 1] = child
+            child = call(child, "getNextSibling")
+        end
+        i = i + 1
+    end
+end
+
+local function findRoundCounter(root)
+    local pending, seen = {root}, {[root] = true}
+    local key = H and H("roundnumbercontainer")
+    local i = 1
+    while pending[i] and i < 6000 do
+        local node = pending[i]
+        local id = get(node, "id")
+        if tostring(id):lower() == "roundnumbercontainer" or (key and id == key) then return node end
         local child = call(node, "getFirstChild")
         while child and not seen[child] do
             seen[child] = true
@@ -1941,7 +2218,6 @@ local function injectCraftingRowsDirect()
     local items = get(tab, "items")
     if type(items) ~= "table" or type(items[1]) ~= "table" then return end
     local donor = items[1]
-    local originalCount = #items
 
     for i = 1, #KS_CRAFT do
         local streak = KS_CRAFT[i]
@@ -1999,9 +2275,10 @@ local function injectCraftingRowsDirect()
 end
 local function installDropKey()
     local rootType = get(rawget(_G, "LUI"), "UIRoot")
-    local original = get(rootType, "QueueInput")
-    if type(original) ~= "function" or original == S.dropKeyWrapper then return end
-    local wrapped = function(...)
+    local current = get(rootType, "QueueInput")
+    if type(current) ~= "function" or current == S.dropKeyWrapper then return end
+    local original = S.hookOriginal("QueueInput", current)
+    local body = function(...)
         local _, controller, _, down, button, _, _, _, _, reset, key = ...
         local keyName = tostring(key):lower()
         local buttonName = tostring(button):lower()
@@ -2013,7 +2290,7 @@ local function installDropKey()
                 local inFrontend = get(engine, "InFrontend")
                 local ok, front = false, true
                 if type(inFrontend) == "function" then ok, front = pcall(inFrontend) end
-                if ok and front == false and on(loadMask(), 2) then
+                if ok and front == false then
                     local notify = get(engine, "NotifyServer")
                     if type(notify) == "function" then pcall(notify, "perk_choice_purchase", 29400) end
                 end
@@ -2021,11 +2298,16 @@ local function installDropKey()
                 S.dropLHeld = false
             end
         end
+    end
+    local wrapped = function(...)
+        if not S.enabled then return original(...) end
+        pcall(body, ...)
         return original(...)
     end
     S.dropKeyWrapper = wrapped
     rootType.QueueInput = wrapped
     if type(H) == "function" then rootType[H("QueueInput")] = wrapped end
+    S.hookSet("QueueInput", original, wrapped)
 end
 
 local PEEK_TYPE = "zminteractiveobjectbutton"
@@ -2157,7 +2439,7 @@ local function paintPeekFrame(parts, image, focused, button, overlayImage)
     if parts.frameFailed then return false end
     if parts.requestedOverlay ~= overlayKey then
         parts.overlayReady = overlayImage ~= nil and setSlicedFrameImage(overlay, overlayImage)
-        parts.requestedOverlay = overlayKey
+        parts.requestedOverlay, parts.overlayImage = overlayKey, overlayImage
     end
     local alpha = (not button or focused) and 1 or 0.72
     local useFallback = parts.appliedImage == PEEK_FRAME_FALLBACK
@@ -2166,6 +2448,12 @@ local function paintPeekFrame(parts, image, focused, button, overlayImage)
     setIfChanged(overlay, "SetAlpha", not useFallback and parts.overlayReady and alpha or 0)
     setIfChanged(panel, "SetAlpha", focused and 0.48 or 0.72)
     return true, parts.appliedImage
+end
+S.reloadHudFrame = function(parts)
+    if parts.appliedImage ~= nil then
+        setSlicedFrameImage(parts.appliedImage == PEEK_FRAME_FALLBACK and parts[3] or parts[1], parts.appliedImage)
+    end
+    if parts.overlayReady then setSlicedFrameImage(parts[4], parts.overlayImage) end
 end
 S.hudFrameAsset, S.buildHudFrame, S.paintHudFrame = peekFrameAsset, buildPeekFrame, paintPeekFrame
 local function applyPeekFrameTheme()
@@ -2227,6 +2515,11 @@ local PROMPTS = {
     [9] = { title = "93.5 PEEKS F.M.", ready = true, peeks = true, desc = function(n) return "Playing (" .. n .. "s left). Interact to choose a song." end },
     [10] = { title = "PEEK PACKAGE!", ready = true, peeks = true, desc = function() return "Open it for Mr. Peeks egg loot." end },
     [12] = { title = "", ready = true, desc = function() return "" end },
+    [13] = { title = "PORTAL", ready = true, desc = function(i)
+        local n = 0
+        for part in (read("vega_owc_ptxt") .. "|"):gmatch("([^|]*)|") do if n == i then return (part:gsub("~.*$", "")) end n = n + 1 end
+        return ""
+    end },
 }
 local OWC_PERKS = {
     { "JUGGER-NOG", "ui_icon_perks_zm_juggernaut" }, { "QUICK REVIVE", "ui_icon_perks_zm_quickrevive" },
@@ -2310,6 +2603,16 @@ local function peekShow(kind, secs)
     local icon = get(w, "icon")
     local mat = perkMat or (p.peeks and S.peekMat or nil)
     if kind == 5 then mat = lockerWeaponMaterial() end
+    if kind == 13 then
+        local n, icon = 0, ""
+        for part in (read("vega_owc_ptxt") .. "|"):gmatch("([^|]*)|") do if n == secs then icon = part:match("~(.*)$") or "" end n = n + 1 end
+        S.portalMats = S.portalMats or {}
+        if icon ~= "" and S.portalMats[icon] == nil then
+            local ok, m = pcall(RegisterMaterial, icon)
+            S.portalMats[icon] = ok and m or false
+        end
+        mat = icon ~= "" and S.portalMats[icon] or nil
+    end
     if kind == 3 then
         if not S.bankMat then
             local ok, image = pcall(RegisterMaterial, "v_ui_icons_zombies_essence")
@@ -2380,6 +2683,24 @@ local function clearHudSpace(x, y, w, h, direction, obstacles)
     return y >= 2 and y + h <= 1078 and y or nil
 end
 
+local function cursedMode()
+    if S.cursedHud ~= nil then return S.cursedHud end
+    local f = get(rawget(_G, "Game"), "getgametype")
+    local ok, gt = false, nil
+    if type(f) == "function" then ok, gt = pcall(f) end
+    if not ok or gt == nil then return false end
+    local h = rawget(_G, "xhash")
+    local cursed = false
+    for _, name in ipairs({ "zm_rb_r_mod", "zm_rb_r_mod_survival" }) do
+        if gt == name then cursed = true end
+        if type(h) == "function" then local okh, v = pcall(h, name); if okh and v ~= nil and gt == v then cursed = true end end
+        local ha = rawget(_G, "xhashasset") or get(rawget(_G, "CLUA"), "PushXHashAsset")
+        if type(ha) == "function" then local oka, v = pcall(ha, name); if oka and v ~= nil and (gt == v or tostring(gt) == tostring(v)) then cursed = true end end
+    end
+    S.cursedHud = cursed
+    return cursed
+end
+
 local function updateNativeHudPositions(root, sw, radioActive)
     local editor = rawget(_G, "VegaHudEditor")
     if get(editor, "editing") then return end
@@ -2426,6 +2747,7 @@ local function updateNativeHudPositions(root, sw, radioActive)
             or clearHudSpace(radioX, radioAbove, 254, 80, -1, obstacles)
     end
     radioY = radioY or 302
+    if cursedMode() then radioX, radioY, mapX = 8, 8, 0 end
     placeHudWidget(S.peekRadio, editor, radioX, radioY, 254, 80, ox, oy)
     if radioActive then reserve({ radioX, radioY, radioX + 254, radioY + 80 }) end
 
@@ -2445,7 +2767,6 @@ end
 
 local function step()
     installDropKey()
-    installKillstreakCraftingUI()
     installCraftVisibility()
     installHeldStreakIcon()
 
@@ -2460,7 +2781,6 @@ local function step()
     if not ok or (front ~= false and front ~= 0) or (modeOk and (zombies == false or zombies == 0)) then
         S.closeSongPicker(0)
         S.songDismissed = nil
-        S.pauseSongPickerTicks = nil
         if S.hud then call(S.hud, "SetAlpha", 0) end
         peekHide()
         S.inGame = false
@@ -2468,6 +2788,7 @@ local function step()
         return
     end
 
+    installKillstreakCraftingUI()
     if not S.inGame then
         S.inGame = true
         S.lastSentMask = nil
@@ -2502,7 +2823,7 @@ local function step()
     local pend = rawget(_G, "VegaRampagePending")
     if type(pend) == "table" and not menuOpen() then
         if pend.before == nil then pend.before = read("vega_rampage_status") end
-        if pend.tries > 0 and read("vega_rampage_status") ~= pend.before then
+        if pend.tries > 0 and (read("vega_rampage_status") ~= pend.before or read("vega_rampage_status") == "host_only") then
             rawset(_G, "VegaRampagePending", nil)
         else
             if pend.tries % 5 == 0 then
@@ -2514,23 +2835,11 @@ local function step()
         end
     end
     local root = rootForHud()
-    if not root then S.closeSongPicker(0); return end
-    if S.songPickerRoot and S.songPickerRoot ~= root then S.closeSongPicker(0) end
+    local pausePicker = S.songPicker and S.songPicker.ticket == "P"
+    if not root then if not pausePicker then S.closeSongPicker(0) end; return end
+    if S.songPickerRoot and S.songPickerRoot ~= root and not pausePicker then S.closeSongPicker(0) end
     S.songPickerRoot = root
     local pickerHidden = songPickerMenuOpen() or get(rawget(_G, "VegaHudEditor"), "editing") == true
-    if S.pauseSongPickerTicks then
-        local paused = get(engine, "IsPaused")
-        local pauseOk, stillPaused = false, false
-        if type(paused) == "function" then pauseOk, stillPaused = pcall(paused) end
-        S.pauseSongPickerTicks = S.pauseSongPickerTicks - 1
-        if not pickerHidden and not (pauseOk and (stillPaused == true or stillPaused == 1)) then
-            S.pauseSongPickerTicks = nil
-            local notify = get(engine, "NotifyServer")
-            if type(notify) == "function" then pcall(notify, "perk_choice_purchase", 29401) end
-        elseif S.pauseSongPickerTicks <= 0 then
-            S.pauseSongPickerTicks = nil
-        end
-    end
     syncSongPicker(root, pickerHidden)
     local getOmnvar = get(rawget(_G,"Game"), "getomnvar")
     local active = getOmnvar and tonumber(getOmnvar(0, "ui_purchasemenu_id"))
@@ -2548,6 +2857,7 @@ local function step()
         if S.hud then pcall(function() S.hud:closeTree() end) end
         if S.peekRadio then pcall(function() S.peekRadio:closeTree() end) end
         S.root, S.hudWidth = root, sw
+        S.cursedHud = nil
         S.hud = make("UIElement")
         position(S.hud, 0, 0, sw, 1080)
         call(S.hud, "setHandleMouse", false)
@@ -2569,6 +2879,9 @@ local function step()
         S.gambler = text(S.hud, "", (sw - 1100) / 2, 750, 1100, 64)
         S.storage = text(S.hud, "", (sw - 1300) / 2, 690, 1300, 50)
         S.refund = text(S.hud, "", (sw - 1100) / 2, 830, 1100, 40)
+        S.pwTimer = text(S.hud, "", (sw - 300) / 2, 40, 300, 34)
+        call(S.pwTimer, "SetFontSize", PT(20))
+        call(S.pwTimer, "SetAlignment", 1)
         S.peekRadio = make("UIElement")
 
         S.peekRadio.id = "vegapeekradio"
@@ -2646,6 +2959,82 @@ local function step()
     setIfChanged(S.counterText, "setText", counterActive and ("ZOMBIES: " .. count) or "")
 
     setIfChanged(S.counter, "SetAlpha", counterActive and 1 or 0)
+    local okT, pw = false, 0
+    if type(omnvar) == "function" then okT, pw = pcall(omnvar, 0, "ui_game_type_kill_value") end
+    pw = okT and tonumber(pw) or 0
+    local loadingFn = get(get(rawget(_G, "LUI"), "LoadingScreenManager"), "IsGameLoading")
+    local okL, loading = false, false
+    if type(loadingFn) == "function" then okL, loading = pcall(loadingFn) end
+    if okL and loading == true then pw = 0 end
+    local pwOn = pw >= 500000
+    local pwCount = pwOn and math.floor((pw - 500000) / 80000) or 0
+    if S.pwTimer then
+        local secs = pwOn and (pw - 500000) % 80000 or 0
+        setIfChanged(S.pwTimer, "setText", (pwOn and not hidden) and string.format("%d:%02d", math.floor(secs / 60), secs % 60) or "")
+    end
+    if pwCount > 0 and not S.pwChalk and S.hud then
+        local build = get(rawget(_G, "MenuBuilder"), "BuildRegisteredType")
+        local okC, chalk = false, nil
+        if type(build) == "function" then okC, chalk = pcall(build, "RoundChalkmark", { controllerIndex = 0 }) end
+        if okC and chalk then
+            position(chalk, (sw - 200) / 2, 340, 200, 200)
+            call(S.hud, "addElement", chalk)
+            S.pwChalk = chalk
+        end
+    end
+    if S.pwChalk and pwCount ~= S.pwChalkCount then
+        S.pwChalkCount = pwCount
+        if pwCount > 0 then
+            local animate = get(rawget(_G, "ACTIONS"), "AnimateSequence")
+            if type(animate) == "function" then pcall(animate, S.pwChalk, "chalkmark" .. math.min(pwCount, 5) .. "_idle") end
+        end
+    end
+    if S.pwChalk then setIfChanged(S.pwChalk, "SetAlpha", (pwCount > 0 and not hidden) and 1 or 0) end
+    local roundWidget = S.pwRoundWidget
+    S.pwFindWait = (S.pwFindWait or 0) - 1
+    if pwOn and (not roundWidget or not nativeHudRect(roundWidget, 0, 0)) and S.pwFindWait <= 0 then
+        S.pwFindWait = 20
+        local okR, found = pcall(findRoundCounter, root)
+        roundWidget = okR and found or roundWidget
+        S.pwRoundWidget = roundWidget
+    end
+    if pwOn and not S.pwInfImage and S.hud then
+        local okI, img = pcall(make, "UIImage")
+        if okI and img then
+            setPeekFrameImage(img, "vega_pw_infinity")
+            call(img, "SetAlpha", 0)
+            call(S.hud, "addElement", img)
+            S.pwInfImage = img
+        end
+    end
+    if roundWidget then
+        if pwOn then
+            if not S.pwInfinity then
+                local okA, alpha = pcall(call, roundWidget, "GetAlpha")
+                S.pwRoundAlpha = okA and tonumber(alpha) or 1
+            end
+            call(roundWidget, "SetAlpha", 0)
+        elseif S.pwInfinity then
+            call(roundWidget, "SetAlpha", S.pwRoundAlpha or 1)
+        end
+    end
+    if S.pwInfImage then
+        local origin = nativeHudRect(S.hud, 0, 0)
+        local rect = pwOn and origin and roundWidget and nativeHudRect(get(roundWidget, "roundnumber") or roundWidget, origin[1], origin[2])
+        if rect then
+            local w = math.floor((rect[3] - rect[1]) * 0.45)
+            local h = math.floor(w * 76 / 131)
+            local x = math.floor(rect[1] + (rect[3] - rect[1] - w) / 2)
+            local y = math.floor(rect[2] + (rect[4] - rect[2] - h) / 2)
+            local key = x .. ":" .. y .. ":" .. w
+            if key ~= S.pwInfKey then
+                S.pwInfKey = key
+                position(S.pwInfImage, x, y, w, h)
+            end
+        end
+        setIfChanged(S.pwInfImage, "SetAlpha", (pwOn and rect and not hidden) and 1 or 0)
+    end
+    S.pwInfinity = pwOn
     local storageText, gamblerText = "", ""
 
     local prompted = PROMPTS[kind] ~= nil
@@ -2676,6 +3065,19 @@ local function step()
         if name then peekLeft, peekName = fm % 1024, name end
     end
     local peekActive = peekLeft > 0 and peekName ~= nil
+    pcall(cursedMode)
+    S.owcLogIn = (S.owcLogIn or 0) - 1
+    if S.owcLogIn <= 0 then S.owcLogIn = 10; pcall(function()
+        local K = rawget(_G, "KRONOS")
+        local parts = {}
+        for i = 0, 11 do parts[#parts + 1] = read(i == 0 and "owc_sizes" or ("owc_sizes" .. i)) end
+        local sizes = table.concat(parts)
+        if sizes ~= "" and sizes ~= S.owcSizes and type(K) == "table" and type(K.log) == "function" then S.owcSizes = sizes; K.log("owc sizes: " .. sizes) end
+        local sp = {}
+        for i = 0, 63 do sp[#sp + 1] = read("owc_stock" .. i) end
+        local stock = table.concat(sp)
+        if stock ~= "" and stock ~= S.owcStock and type(K) == "table" and type(K.log) == "function" then S.owcStock = stock; K.log("owc stock: " .. stock) end
+    end) end
     updateNativeHudPositions(root, sw, peekActive)
     if (S.counterFrame and counterActive and (not hidden or editingHud))
         or (S.peekRadioFrame and peekActive and not hidden)
@@ -2726,9 +3128,20 @@ ensureScheduler = function()
     local dw = get(rawget(_G, "Frame"), "DoWork")
     local queue = get(dw, "Queue") or get(dw, "queue")
     if type(queue) == "function" then
-        local frames = 0
+        local frames, nextAt = 0, 0
+        local eng = rawget(_G, "Engine")
+        local okMs, msFn = pcall(function() return eng.GetMilliseconds end)
+        if not okMs or type(msFn) ~= "function" then msFn = nil end
         local ok, err = pcall(queue, dw, function()
             if not S.enabled then S.scheduled = false; return false end
+            if msFn then
+                local okT, now = pcall(msFn)
+                now = okT and tonumber(now)
+                if now then
+                    if now >= nextAt then nextAt = now + 100; tick() end
+                    return true
+                end
+            end
             frames = frames + 1
             if frames % 6 == 0 then tick() end
             return true
@@ -2760,7 +3173,12 @@ function S.tidyStore(raw)
         local entry = item
         local k, v = entry:match("^([^=]+)=(.*)$")
 
-        if k == "enhbtntheme" or k == "vegamut" or k == "zmnudge" then
+        if k == "zmconfirmpos5" then
+            local kept = {}
+            for g in v:gmatch("[^/]+") do if not g:match("^%d+,0,0,0,0,1$") then kept[#kept + 1] = g end end
+            if #kept == 0 then v = "" elseif table.concat(kept, "/") ~= v then entry, v, changed = "zmconfirmpos5=" .. table.concat(kept, "/"), table.concat(kept, "/"), true end
+        end
+        if not k or k == "enhbtntheme" or k == "vegamut" or k == "zmnudge" or (v == "" and (k == "zmconfirmpos5" or k == "zmlobbypos" or k == "zmbst")) then
             changed = true
         else
             if k == "cap" then hasCap = true end
@@ -2779,7 +3197,6 @@ do
     local tidy = S.tidyStore(read("kronos_bo6_var"))
     if tidy then write("kronos_bo6_var", tidy) end
 end
-
 
 local function findUltraItem()
     local bundle = get(Engine, "GetScriptBundle")

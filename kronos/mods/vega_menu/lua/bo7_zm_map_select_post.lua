@@ -8,7 +8,12 @@ end
 local S = {enabled = true, building = false}
 rawset(_G, "VegaBO1MapSelect", S)
 local function index(t, k) return t[k] end
-local function hindex(t, h, k) return t[h(k)] end
+local HK = {}
+local function hindex(t, h, k)
+    local hk = HK[k]
+    if hk == nil then hk = h(k); if type(k) == "string" then HK[k] = hk end end
+    return t[hk]
+end
 local function get(t, k)
     if not t then return end
     local ok, v = pcall(index, t, k)
@@ -48,9 +53,18 @@ local function nativeEndgame()
     local ok, active = pcall(check)
     return ok and active == true
 end
+local NAMES = {}
 local function isName(v, n)
-    local h = rawget(_G, "xhash")
-    return tostring(v):lower() == n:lower() or (type(h) == "function" and (v == h(n) or v == h(n:lower())))
+    local k = NAMES[n]
+    if k == nil then
+        local h = rawget(_G, "xhash")
+        k = { low = n:lower() }
+        if type(h) == "function" then k.h1, k.h2 = h(n), h(k.low) end
+        NAMES[n] = k
+    end
+    if v == n then return true end
+    if k.h1 ~= nil and (v == k.h1 or v == k.h2) then return true end
+    return tostring(v):lower() == k.low
 end
 local function pos(e, x, y, w, h)
     call(e, "SetAnchorsAndPosition", 0, 1, 0, 1, x, x+w, y, y+h)
@@ -127,30 +141,44 @@ end
 local function styleButton(button)
     local label = get(button, "Label")
     if not label then return end
-    call(button, "SetAnchorsAndPosition", 0, 0, 0, 1, 0, 0, 0, 34)
     for _, id in ipairs({"TileButtonBase", "TileButtonBorder", "DisabledFocus", "lockedmessage", "lockedmessageicon"}) do
         call(get(button, id), "SetAlpha", 0)
     end
+    call(label, "SetAlpha", 1)
+    if button.vegaBO1Rgb ~= S.rowRgb and get(button, "vegaBO1Highlight") then
+        button.vegaBO1Rgb = S.rowRgb
+        call(button.vegaBO1Highlight, "SetRGB", S.rowRgb or theme().color)
+    end
+    if button.vegaBO1Styled then return end
+    button.vegaBO1Styled = true
+    call(button, "SetAnchorsAndPosition", 0, 0, 0, 1, 0, 0, 0, 34)
     if call(label, "getParent") == button then
         local child, count = call(button, "getFirstChild"), 0
         while child and count < 40 do
-            if child ~= label and child ~= get(button, "vegaBO1Highlight") then call(child, "SetAlpha", 0) end
+            if child ~= label then call(child, "SetAlpha", 0) end
             child = call(child, "getNextSibling"); count = count + 1
         end
     end
-    call(label, "SetAnchorsAndPosition", 0, 0, 0, 0, 24, -12, 0, 0)
-    call(label, "SetFontSize", 30 * (rawget(_G, "_PT") or 1))
+    call(label, "SetAnchorsAndPosition", 0, 0, 0, 0, 24, -12, 3, -3)
+    call(label, "SetFontSize", 28 * (rawget(_G, "_PT") or 1))
     call(label, "SetMinFontSize", 20 * (rawget(_G, "_PT") or 1))
     call(label, "SetRGB", 0xffffff)
-    call(label, "SetAlpha", 1)
     call(label, "SetWordWrap", false)
-    call(get(button, "vegaBO1Highlight"), "SetRGB", (panelColour().rgb or theme().color))
+    local bar = make("UIImage")
+    if bar then
+        bar.id = "VegaMapRowBar"
+        call(bar, "SetAnchorsAndPosition", 0, 0, 0, 0, 0, 0, 0, 0)
+        call(bar, "SetRGB", 0x07070f)
+        call(bar, "SetAlpha", 0.6)
+        call(bar, "SetHandleMouse", false)
+        call(bar, "addElementBefore", label)
+    end
     if not get(button, "vegaBO1Highlight") then
         local strip = make("UIImage")
         if strip then
             strip.id = "VegaMapRowHighlight"
             call(strip, "SetAnchorsAndPosition", 0, 0, 0, 0, 0, 0, 0, 0)
-            call(strip, "SetRGB", theme().color)
+            call(strip, "SetRGB", panelColour().rgb or theme().color)
             call(strip, "SetAlpha", 0)
             call(strip, "SetHandleMouse", false)
             call(strip, "addElementBefore", label)
@@ -299,12 +327,15 @@ local function update(menu, c)
     end
     local list = get(menu, "MapList")
     if list then
-        pos(list, 353, 258, 449, 466)
-        call(list, "setPriority", 201)
+        local grid = get(list, "MapList")
+        if data.placedList ~= list then
+            data.placedList = list
+            pos(list, 353, 258, 449, 466)
+            call(list, "setPriority", 201)
+            pos(grid, 0, 0, 449, 466)
+        end
         call(get(list, "maplistscrollbar"), "SetAlpha", 0)
         call(get(list, "mapscounter"), "SetAlpha", 0)
-        local grid = get(list, "MapList")
-        pos(grid, 0, 0, 449, 466)
         walk(grid, 0)
     end
     refresh(menu, c)
@@ -319,14 +350,21 @@ refresh = function(menu, c, focusedRow, focusedMapRow)
     local title = localized(value(get(mapRow, "Label"), c))
     if title == "" then title = localized(value(get(row, "Label"), c)) end
     title = title:gsub("^[^%w]+", "")
+    local description = localized(value(get(row, "description"), c))
+    if data.previewShown and title == data.lastTitle and description == data.lastDescription then return end
+    data.lastTitle, data.lastDescription = title, description
     call(data.title, "setText", title)
-    call(data.description, "setText", localized(value(get(row, "description"), c)))
-    local preview
-    if data.isParty then
-        preview = value(get(row, "background"), c) or value(get(row, "image"), c)
-    else preview = previewFor(title, row, c) end
-    local key = tostring(title) .. ":" .. tostring(preview)
-    if key ~= data.previewKey then
+    call(data.description, "setText", description)
+    call(menu, "RemoveEventTimer", "vega_bo1_map_preview")
+    call(menu, "CreateEventTimer", "vega_bo1_map_preview", 180, {immediate=false, callbackFunc=safe(function()
+        call(menu, "RemoveEventTimer", "vega_bo1_map_preview")
+        if not S.enabled then return end
+        local preview
+        if data.isParty then
+            preview = value(get(row, "background"), c) or value(get(row, "image"), c)
+        else preview = previewFor(title, row, c) end
+        local key = tostring(title) .. ":" .. tostring(preview)
+        if key == data.previewKey then return end
         data.previewKey = key
         data.streamNames = data.streamNames or {}
         if preview and not data.streamNames[preview] then
@@ -336,7 +374,8 @@ refresh = function(menu, c, focusedRow, focusedMapRow)
             call(data.streamer, "SetupImageTableStreamer", mats, false, false)
         end
         image(data.preview, preview)
-    end
+        data.previewShown = preview ~= nil
+    end)})
 end
 function S.decorate(menu, c)
     if not active() or nativeEndgame() or get(menu, "vegaBO1Map") then return end
@@ -407,9 +446,19 @@ function S.decorate(menu, c)
     end)
     warm()
     local lobby = get(get(rawget(_G, "_DataSources"), "frontend"), "LOBBY")
-    for _, key in ipairs({"maplist_buttons_focus_item", "playlist_buttons_focus_item"}) do
-        call(get(lobby, key), "AddSubscriber", menu, c, safe(function() refresh(menu, c) end))
+    if not data.isParty then
+        local panel = get(menu, "breadcrumb")
+        local stub = make("UIElement")
+        if panel and stub then
+            call(panel, "closeTree"); call(panel, "RemoveFromParent")
+            stub.id = "breadcrumb"
+            call(menu, "addElement", stub)
+            menu.breadcrumb = stub
+            local h = rawget(_G, "xhash")
+            if type(h)=="function" then pcall(function() menu[h("breadcrumb")] = stub end) end
+        end
     end
+    call(get(lobby, "playlist_buttons_focus_item"), "AddSubscriber", menu, c, safe(function() refresh(menu, c) end))
     call(get(lobby, data.isParty and "playlist_buttons_focus_index" or "maplist_buttons_focus_index"), "AddSubscriber", menu, c, safe(function(index)
         refresh(menu, c, get(get(lobby, data.isParty and "playlist_party_buttons" or "playlist_buttons"), index), not data.isParty and get(get(lobby, "maplist_buttons"), index) or nil)
     end))
@@ -417,6 +466,7 @@ function S.decorate(menu, c)
     local function applyTheme()
         local chosen = theme()
         local colour = panelColour()
+        S.rowRgb = colour.rgb or chosen.color
         image(data.background, colour.rgb and "vega_bo1_map_select_black" or chosen.image)
         call(data.background, "SetHueShift", false)
         call(data.background, "SetHueValue", 0)
@@ -467,7 +517,7 @@ function S.decorate(menu, c)
     call(menu, "AddGamepadEventCallback", "button_shoulderr", safe(function() cycleColour(1); return true end))
     data.backLabel = text(menu, "VegaMapBackLabel", 353, 980, 74, 36, 26, 1)
     call(data.backLabel, "setText", "Back")
-    call(menu, "CreateEventTimer", "vega_bo1_map_watch", 100, {immediate=false, callbackFunc=safe(function()
+    call(menu, "CreateEventTimer", "vega_bo1_map_watch", 250, {immediate=false, callbackFunc=safe(function()
         if not active() then call(menu, "RemoveEventTimer", "vega_bo1_map_watch"); return end
         update(menu, c)
     end)})
@@ -484,8 +534,9 @@ if type(original) == "function" then
         if nativeEndgame() then return original(name, options, ...) end
         local target = S.enabled and (isName(name, "ZMMapSelection") or isName(name, "ZMMatchSettings"))
         if target then S.building = true; S.buildingParty = isName(name, "ZMMatchSettings") end
-        local menu = original(name, options, ...)
+        local okBuild, menu = pcall(original, name, options, ...)
         S.building = false; S.buildingParty = false
+        if not okBuild then error(menu, 0) end
         if target and menu then safe(S.decorate)(menu, type(options)=="table" and (options.controller or options.controllerIndex) or 0) end
         return menu
     end

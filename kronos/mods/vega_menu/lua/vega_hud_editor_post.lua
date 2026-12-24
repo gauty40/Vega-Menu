@@ -1,7 +1,18 @@
+do
+    local mb, oldPause, oldHud = rawget(_G, "MenuBuilder"), rawget(_G, "VegaPauseMenu"), rawget(_G, "VegaHudEditor")
+    local function unwind(field, owner, wrapperKey, originalKey)
+        if type(mb) ~= "table" or type(owner) ~= "table" or owner[wrapperKey] == nil or type(owner[originalKey]) ~= "function" then return end
+        pcall(function() if mb[field] == owner[wrapperKey] then mb[field] = owner[originalKey]; owner[wrapperKey] = nil end end)
+    end
+    unwind("BuildRegisteredType", oldPause, "typeWrapper", "typeOriginal")
+    unwind("buildMenu", oldPause, "menuWrapper", "menuOriginal")
+    unwind("BuildRegisteredType", oldHud, "buildWrapper", "buildOriginal")
+    unwind("buildMenu", oldHud, "menuWrapper", "menuOriginal")
+end
 local ENABLE_HUD_EDITOR = true
 local previous = rawget(_G, "VegaHudEditor")
 if previous then previous.enabled = false end
-local S = { enabled = ENABLE_HUD_EDITOR, applied = setmetatable({}, { __mode = "k" }), reported = {} }
+local S = { enabled = ENABLE_HUD_EDITOR, applied = setmetatable({}, { __mode = "k" }) }
 rawset(_G, "VegaHudEditor", S)
 if not ENABLE_HUD_EDITOR then return end
 local STORE_DVAR, KEY = "kronos_bo6_var", "zmhud"
@@ -33,7 +44,6 @@ local function call(t, k, ...)
     if type(f) == "function" then return pcall(f, t, ...) end
     return false
 end
-local function printLine() end
 local HASHES = {}
 local function isName(name, wanted)
     if name == wanted then return true end
@@ -122,8 +132,23 @@ local function storeSet(value)
     for e in readDvar(STORE_DVAR):gmatch("[^;]+") do
         if e:match("^([^=]*)=") ~= KEY then out[#out + 1] = e end
     end
-    if value ~= "" then out[#out + 1] = KEY .. "=" .. value end
-    return writeDvar(STORE_DVAR, table.concat(out, ";") .. ";")
+    out[#out + 1] = KEY .. "=" .. value
+    local ok = writeDvar(STORE_DVAR, table.concat(out, ";") .. ";")
+    if S.hint and S.editor then call(S.hint, "setText", ok and (S.hintText or "") or "COULD NOT SAVE THE HUD LAYOUT") end
+    return ok
+end
+local function keepAtEnd()
+    local cur = readDvar(STORE_DVAR)
+    local out, ours = {}, {}
+    for e in cur:gmatch("[^;]+") do
+        local k = e:match("^([^=]*)=")
+        if k == "zmhud" or k == "zmhudp1" or k == "zmhudp2" or k == "zmhudp3" then ours[#ours + 1] = e else out[#out + 1] = e end
+    end
+    if #ours == 0 then return true end
+    for _, e in ipairs(ours) do out[#out + 1] = e end
+    local s = table.concat(out, ";") .. ";"
+    if s == cur then return true end
+    return writeDvar(STORE_DVAR, s)
 end
 local function parse(s)
     local t = {}
@@ -136,12 +161,17 @@ local DEFAULTS = { 0, 0, 100, 1, 0, 0, 0 }
 local function fieldsOf(v) return { v[1] or 0, v[2] or 0, v[3] or 100, v[4] == false and 0 or 1, v[5] or 0, v[6] or 0, v[7] or 0 } end
 
 local DEFAULT_PART_OFFSETS = { QUEST = { 0, 96, 100, true, 0, 0, 0 } }
-local function defaultPartOffset(name) return DEFAULT_PART_OFFSETS[name] end
+local function defaultPartOffset(name)
+    local d = DEFAULT_PART_OFFSETS[name]
+    if d then return { d[1], d[2], d[3], d[4], d[5], d[6], d[7] } end
+end
+local PART_DEFAULT_BY_KEY = {}
 local function serialize(t)
     local keys = {}
     for k, v in pairs(t) do
         local f = fieldsOf(v)
-        for i = 1, #DEFAULTS do if f[i] ~= DEFAULTS[i] then keys[#keys + 1] = k; break end end
+        local d = PART_DEFAULT_BY_KEY[k] and fieldsOf(PART_DEFAULT_BY_KEY[k]) or DEFAULTS
+        for i = 1, #DEFAULTS do if f[i] ~= d[i] then keys[#keys + 1] = k; break end end
     end
     table.sort(keys)
     local out = {}
@@ -162,6 +192,11 @@ local function shortKey(s)
     local out = ""
     for _ = 1, 6 do local d = h % 36; out = B36:sub(d + 1, d + 1) .. out; h = math.floor(h / 36) end
     return out
+end
+local function stableId(name)
+    local h = 5381
+    for i = 1, #name do h = (h * 33 + name:byte(i)) % 2176782336 end
+    return 1000 + h % 999000
 end
 local function rectOf(e)
     local ok, x1, y1, x2, y2 = pcall(function() return e:getCurrentGlobalRect() end)
@@ -207,6 +242,9 @@ local PARTS = {
 
     { "vegapeekradio", "PEEKS F.M." },
 }
+for _, p in ipairs(PARTS) do
+    if DEFAULT_PART_OFFSETS[p[2]] then PART_DEFAULT_BY_KEY[shortKey("part/" .. p[1] .. (p.key or ""))] = DEFAULT_PART_OFFSETS[p[2]] end
+end
 local MEASURE = {
 
     vegazombiecounter = function(el)
@@ -247,20 +285,34 @@ local MEASURE = {
         return cx - w / 2, y1, cx + w / 2, y2 + 64
     end,
 }
-local function wrapperOf(e)
+local function moveInto(box, e, c)
+    if not pcall(function() c:RemoveFromParent() end) then pcall(function() e:RemoveElement(c) end) end
+    box:addElement(c)
+end
+local function refreshWrap(w, e)
+    local c = rel(e, "getFirstChild")
+    while c ~= nil do
+        local nextC = rel(c, "getNextSibling")
+        if c ~= w then pcall(moveInto, w, e, c) end
+        c = nextC
+    end
+end
+local function hasWrap(e)
     local w = get(e, "vegaHudWrap")
-    if w and rel(w, "getParent") == e then return w end
+    return w and rel(w, "getParent") == e and w or nil
+end
+local function wrapperOf(e)
+    local w = hasWrap(e)
+    if w then refreshWrap(w, e); return w end
     local kids = children(e)
     local ok, made = pcall(function()
         local box = LUI.UIElement.new()
         box.id = "vegahudwrap"
         box:SetAnchorsAndPosition(0, 0, 0, 0, 0, 0, 0, 0)
-        for _, c in ipairs(kids) do
-            if not pcall(function() c:RemoveFromParent() end) then pcall(function() e:RemoveElement(c) end) end
-            box:addElement(c)
-        end
+        for _, c in ipairs(kids) do moveInto(box, e, c) end
         e:addElement(box)
         e.vegaHudWrap = box
+        box.vegaWrapOwner = e
         return box
     end)
     if ok and made then  return made end
@@ -275,7 +327,7 @@ local function partOf(e)
     end
 end
 local setPos
-local skinFor, closeUnusedSkins, addedEntries, addedPiece
+local skinFor, closeUnusedSkins, addedEntries, addedPiece, savedIndex
 local function collect(container)
     local found, order, used = {}, {}, {}
     local function walk(el, depth, maxDepth, skip)
@@ -298,7 +350,7 @@ local function collect(container)
     if r then walk(r, 0, 4, container) end
     for _, sc in ipairs(scriptedContainers()) do walk(sc, 0, 3) end
     local parts = {}
-    local function measure(mname, els, key, label, added)
+    local function measure(mname, els, key, label, added, stock)
         local acc = { n = 0 }
         local m = mname and MEASURE[mname]
         if m then
@@ -335,22 +387,20 @@ local function collect(container)
             acc.x1, acc.y1, acc.x2, acc.y2 = lb[1], lb[2], lb[3], lb[4]
         end
         if acc.x1 then
-            parts[#parts + 1] = { els = els, key = key, name = label, added = added, x1 = acc.x1, y1 = acc.y1, x2 = acc.x2, y2 = acc.y2 }
-        else
-            S.emptyParts = S.emptyParts or {}
-            S.emptyParts[label] = els[1]
+            parts[#parts + 1] = { els = els, key = key, name = label, added = added, stock = stock, x1 = acc.x1, y1 = acc.y1, x2 = acc.x2, y2 = acc.y2 }
         end
     end
     for _, name in ipairs(order) do
         local f = found[name]
-        if f.p.wrap then
-            local wrapped = {}
-            for i, e in ipairs(f.els) do wrapped[i] = wrapperOf(e) or e end
-            f.els = wrapped
-        end
         local skinKey = shortKey("part/" .. name .. (f.p.key or ""))
         local so = S.offsets and S.offsets[skinKey]
-        local piece = skinFor(so and so[6] or 0, f.p[2], container)
+        if f.p.wrap then
+            local want = S.editing or so ~= nil
+            local wrapped = {}
+            for i, e in ipairs(f.els) do wrapped[i] = (want or hasWrap(e)) and wrapperOf(e) or e end
+            f.els = wrapped
+        end
+        local piece = skinFor(savedIndex("skin", so and so[6] or 0), f.p[2], container)
         for _, e in ipairs(f.els) do
             if piece then
                 call(e, "SetAlpha", 0, 0); e.vegaSkinHidden = true
@@ -358,8 +408,9 @@ local function collect(container)
                 call(e, "SetAlpha", 1, 0); e.vegaSkinHidden = nil
             end
         end
-        if piece then f.els = { piece } end
-        measure(name, f.els, shortKey("part/" .. name .. (f.p.key or "")), f.p[2])
+        local stock
+        if piece then stock, f.els = f.els, { piece } end
+        measure(name, f.els, skinKey, f.p[2], nil, stock)
     end
     if addedEntries then
         for _, e in ipairs(addedEntries(container)) do
@@ -410,13 +461,10 @@ local function applyOffset(e, dx, dy, size, on, boxX, boxY)
     local st = S.applied[e]
     local cur = anchorsOf(e)
     if not cur then return end
-    local function centre()
-        local x1, y1, x2, y2 = rectOf(e)
-        if x1 then return (x1 + x2) / 2, (y1 + y2) / 2 end
-        return SW / 2, SH / 2
-    end
     if not st then
-        local cx, cy = centre()
+        local cx, cy = SW / 2, SH / 2
+        local x1, y1, x2, y2 = rectOf(e)
+        if x1 then cx, cy = (x1 + x2) / 2, (y1 + y2) / 2 end
         st = { base = cur, k = scaleOf(e, cur), lx = 0, ly = 0, size = 1,
             rx = (boxX or cx) - cx, ry = (boxY or cy) - cy }
         S.applied[e] = st
@@ -430,7 +478,11 @@ local function applyOffset(e, dx, dy, size, on, boxX, boxY)
     st.lx = (dx + (1 - size) * st.rx) / st.k
     st.ly = (dy + (1 - size) * st.ry) / st.k
     st.dx, st.dy = dx, dy
-    setPos(e, st.base, st.lx, st.ly)
+    local b = st.base
+    if not (same(cur, b, st.lx, st.ly) and (cur.leftAnchor or 0) == (b.leftAnchor or 0) and (cur.rightAnchor or 0) == (b.rightAnchor or 0)
+        and (cur.topAnchor or 0) == (b.topAnchor or 0) and (cur.bottomAnchor or 0) == (b.bottomAnchor or 0)) then
+        setPos(e, b, st.lx, st.ly)
+    end
     if on == false then
         call(e, "SetAlpha", 0, 0)
         st.hid = true
@@ -454,17 +506,18 @@ local TINTS = {
     { "ORANGE", 0xffa53a }, { "GOLD", 0xffd23c }, { "GREEN", 0x6dff8a }, { "GREY", 0x9a9da6 },
 }
 local function tintName(i) return (i and i > 0 and TINTS[i]) and TINTS[i][1] or "DEFAULT" end
-local function applyColor(els, idx)
-    for _, e in ipairs(els) do
-        local t = idx and idx > 0 and TINTS[idx]
-        if t then
-            call(e, "SetRGB", t[2], 0)
-            e.vegaTinted = true
-        elseif get(e, "vegaTinted") then
-            call(e, "SetRGB", 0xffffff, 0)
-            e.vegaTinted = nil
-        end
+local function tintOne(e, idx)
+    local t = idx and idx > 0 and TINTS[idx]
+    if t then
+        call(e, "SetRGB", t[2], 0)
+        e.vegaTinted = true
+    elseif get(e, "vegaTinted") then
+        call(e, "SetRGB", 0xffffff, 0)
+        e.vegaTinted = nil
     end
+end
+local function applyColor(els, idx)
+    for _, e in ipairs(els) do tintOne(e, idx) end
 end
 local FRAME_FIELDS = { compass = "compass_backer_image", minimap = "minimap_backer_image",
     hudloadoutwidgetbacker = "loadout_backer_image", ekghealth = "health_backer_image" }
@@ -621,9 +674,6 @@ local function applyOfficialTheme(els, idx, hud)
                     end
                     setHue(fr.el, get(theme.bundle, "can_hue_shift"), get(theme.bundle, "hue_shift_target_color"))
                     call(fr.el, "SetVisible", true)
-                    local okL, loaded = pcall(function() return rawget(_G, "Engine").IsImageAssetLoaded(img) end)
-                    local _, vis = call(fr.el, "IsVisible")
-                    local okR, x1, y1, x2, y2 = pcall(function() return fr.el:getCurrentGlobalRect() end)
                 else
                     call(fr.el, "SetVisible", false)
                 end
@@ -671,10 +721,27 @@ local function skinDefs()
                 ["WEAPON"] = rawget(B, "build"), ["SQUAD / POINTS"] = rawget(B, "score"), ["ROUND"] = rawget(B, "round") } }
         end
     end
-    local names = {}
-    for i, d in ipairs(list) do names[i] = d.name end
     S.skinDefs = list
     return list
+end
+local function idName(kind, d) return kind == "skin" and d.name or d.label end
+savedIndex = function(kind, v)
+    v = tonumber(v) or 0
+    if v < 1000 then return v end
+    local list = kind == "skin" and skinDefs() or officialThemes()
+    S.idCache = S.idCache or {}
+    local c = S.idCache[kind]
+    if not c or c.list ~= list then c = { list = list }; S.idCache[kind] = c end
+    if c[v] == nil then
+        c[v] = 0
+        for i, d in ipairs(list) do if stableId(idName(kind, d)) == v then c[v] = i; break end end
+    end
+    return c[v]
+end
+local function savedId(kind, i)
+    if not i or i <= 0 then return 0 end
+    local d = (kind == "skin" and skinDefs() or officialThemes())[i]
+    return d and stableId(idName(kind, d)) or i
 end
 local SKIN_PARTS = { ["WEAPON"] = true, ["ROUND"] = true, ["SQUAD / POINTS"] = true }
 local function skinPiece(def, panel, partName)
@@ -738,8 +805,6 @@ skinFor = function(idx, partName, hud)
     if not piece or rel(piece, "getParent") == nil then
         piece = skinPiece(def, sp.panel, partName)
         sp.keep[partName] = piece
-        local counts = {}
-        for i, c in ipairs(children(sp.panel)) do counts[i] = tostring(#children(c)) end
         if piece then call(piece, "SetAlpha", 1, 0) end
     end
     sp.wanted = sp.wanted or {}
@@ -849,6 +914,7 @@ local function stateOf(o)
     return o[1] or 0, o[2] or 0, (o[3] or 100) / 100, o[4] ~= false
 end
 local function applySaved()
+    if not S.keptAtEnd then S.keptAtEnd = true; pcall(keepAtEnd) end
     local stored = storeGet() or ""
     if S.saved ~= stored then
         S.saved = stored
@@ -856,36 +922,57 @@ local function applySaved()
     end
     local saved = S.offsets or parse(stored)
     S.offsets = saved
-    if next(saved) == nil and next(S.applied) == nil and next(DEFAULT_PART_OFFSETS) == nil then return end
     local hud = hudContainer()
     if not hud then return end
     S.scanAge = (S.scanAge or 0) + 1
+    if next(saved) == nil and S.scanParts and S.scanHud == hud and S.scanSaved == stored and S.quietScan then
+        local any = false
+        for _, p in ipairs(S.scanParts) do
+            local o = DEFAULT_PART_OFFSETS[p.name]
+            if o then
+                for _, el in ipairs(p.els) do
+                    if rel(el, "getParent") ~= nil then
+                        any = true
+                        local dx, dy, size, on = stateOf(o)
+                        applyOffset(el, dx, dy, size, on, p.x1, p.y1)
+                    end
+                end
+            end
+        end
+        if any or S.scanAge < 80 then return end
+    end
     if S.scanHud ~= hud or S.scanSaved ~= stored or S.scanAge >= 20 or not S.scanParts then
         S.scanParts, S.scanHud, S.scanSaved, S.scanAge = collect(hud), hud, stored, 0
     end
     local fullPass = S.scanAge == 0
     S.wantedImages = {}
     S.themedParts = S.themedParts or {}
+    local quiet = next(saved) == nil and next(S.themedParts) == nil and next(S.skinPanels or {}) == nil
     for _, p in ipairs(S.scanParts) do
-        local o = saved[p.key] or defaultPartOffset(p.name)
-        local themeIdx = o and o[7] or 0
+        local o = saved[p.key] or DEFAULT_PART_OFFSETS[p.name]
+        local themeIdx = savedIndex("theme", o and o[7] or 0)
         if S.scanAge % 4 == 0 and THEME_PARTS[p.name] and (themeIdx > 0 or S.themedParts[p.key]) then
             applyOfficialTheme(p.els, themeIdx, hud)
             S.themedParts[p.key] = themeIdx > 0 or nil
+        end
+        for _, e in ipairs(p.stock or {}) do
+            if alphaOf(e) > 0.01 then call(e, "SetAlpha", 0, 0) end
         end
         for _, el in ipairs(p.els) do
             local st = S.applied[el]
             if o then
                 local dx, dy, size, on = stateOf(o)
                 applyOffset(el, dx, dy, size, on, p.x1, p.y1)
-                applyColor({ el }, o[5] or 0)
+                tintOne(el, o[5] or 0)
             elseif st and (st.dx ~= 0 or st.dy ~= 0 or st.size ~= 1 or st.hid) then
                 applyOffset(el, 0, 0, 1, true)
+                quiet = false
             else
-                applyColor({ el }, 0)
+                tintOne(el, 0)
             end
         end
     end
+    S.quietScan = fullPass and quiet or (S.quietScan and quiet)
     if fullPass then streamImages(S.wantedImages, hud) end
 end
 local function make(kind) local f = get(get(rawget(_G, "LUI"), kind), "new"); return f and f() or nil end
@@ -1057,17 +1144,7 @@ local function pickAt(px, py)
         if c ~= S.editMenu then visit(c, 0, nameOf(c, i)) end
     end
     for _, sc in ipairs(scriptedContainers()) do visit(sc, 0, "[scripted] " .. nameOf(sc)) end
-    for _, h in ipairs(hits) do do end  end
-    local sc = scriptedContainers()
-    local function dump(e, depth, chain)
-        if depth > 3 then return end
-        for i, c in ipairs(children(e)) do
-            local x1, y1, x2, y2 = rectOf(c)
-            local _, vis = call(c, "IsVisible")
-            dump(c, depth + 1, chain .. " > " .. nameOf(c, i))
-        end
-    end
-    for _, c in ipairs(sc) do dump(c, 0, nameOf(c)) end
+    return hits
 end
 local closeEditor
 local function buildBoxes()
@@ -1078,7 +1155,6 @@ local function buildBoxes()
     S.boxLayer = layer
     local hud = hudContainer()
     if not hud then return end
-    S.emptyParts = {}
     local parts = collect(hud)
     if S.snap ~= false then
         for i = 0, math.floor(SW / GRID) do rect(layer, i * GRID, 0, 1, SH, COL.focus, i % 4 == 0 and 0.22 or 0.08) end
@@ -1096,14 +1172,14 @@ local function buildBoxes()
         local o = S.offsets[part.key] or defaultPartOffset(part.name) or { 0, 0, 100, true }
         S.offsets[part.key] = o
         o[3], o[4] = o[3] or 100, o[4] ~= false
-        local function apply()
+        local function apply(moveOnly)
             local dx, dy, size, on = stateOf(o)
             for _, el in ipairs(part.els) do applyOffset(el, dx, dy, size, on, part.x1, part.y1) end
             applyColor(part.els, o[5] or 0)
-            if THEME_PARTS[part.name] then
+            if THEME_PARTS[part.name] and not moveOnly then
                 local hud = hudContainer()
                 S.wantedImages = {}
-                applyOfficialTheme(part.els, o[7] or 0, hud)
+                applyOfficialTheme(part.els, savedIndex("theme", o[7] or 0), hud)
                 if hud then streamImages(S.wantedImages, hud) end
                 S.themedParts = S.themedParts or {}
                 S.themedParts[part.key] = (o[7] or 0) > 0 or nil
@@ -1118,19 +1194,11 @@ local function buildBoxes()
         local function setTitle() call(title, "setText", part.name .. (o[3] ~= 100 and ("  " .. o[3] .. "%") or "") .. (o[4] and "" or "  (HIDDEN)")) end
         setTitle()
         local down, lx, ly, mx, my, dx0, dy0 = false, 0, 0, 0, 0, 0, 0
-        local curX, curY = x, y
-        local function printWhere(tag)
-            local x1, y1, x2, y2 = rectOf(part.els[1])
-            printLine(string.format("%s %s: box %d,%d %dx%d | offset %d,%d | size %d%% | widget rect %s", part.name, tag,
-                curX, curY, w, h, o[1], o[2], o[3],
-                x1 and string.format("%d,%d %dx%d", x1, y1, x2 - x1, y2 - y1) or "none"))
-        end
         onMouse(b, function(_, ev)
             if ev and ev.inside == false then return end
             down, mx, my, dx0, dy0 = true, 0, 0, o[1], o[2]
             lx, ly = units(ev)
             call(fill, "SetAlpha", 0.25, 0)
-            printWhere("picked up")
             return true
         end, function(_, ev)
             if not down then return end
@@ -1141,13 +1209,11 @@ local function buildBoxes()
             if S.snap ~= false then bx, by = math.floor(bx / GRID + 0.5) * GRID, math.floor(by / GRID + 0.5) * GRID end
             o[1], o[2] = math.floor(dx0 + bx - x + 0.5), math.floor(dy0 + by - y + 0.5)
             place(b, bx, by, w, h)
-            curX, curY = bx, by
-            apply()
+            apply(true)
         end, function()
             if not down then return end
             down = false
             call(fill, "SetAlpha", o[4] and 0.10 or 0.04, 0)
-            printWhere("dropped")
             saveAndRemeasure()
         end)
         call(b, "registerEventHandler", "button_over", function() for _, e in ipairs(fr) do call(e, "SetRGB", COL.on, 0) end end)
@@ -1172,7 +1238,7 @@ local function buildBoxes()
             o[3] = math.max(40, math.min(200, math.floor((s0 * (1 + grow)) / 5 + 0.5) * 5))
             place(b, x, y, w * o[3] / s0, h * o[3] / s0)
             setTitle()
-            apply()
+            apply(true)
         end, function()
             if not sizing then return end
             sizing = false
@@ -1203,7 +1269,6 @@ local function buildBoxes()
             call(rm, "registerEventHandler", "button_action", function()
                 for _, el in ipairs(part.els) do applyOffset(el, 0, 0, 1, false) end
                 S.offsets[part.key] = nil
-                printLine("removed custom widget " .. part.name)
                 saveAndRemeasure()
                 return true
             end)
@@ -1218,7 +1283,8 @@ local function buildBoxes()
                 for i, d in ipairs(skinDefs()) do opts[#opts + 1] = { label = string.upper(d.name), t = 0, s = i } end
             end
             local function current()
-                for i, op in ipairs(opts) do if op.t == (o[7] or 0) and op.s == (o[6] or 0) then return i end end
+                local t, s = savedIndex("theme", o[7] or 0), savedIndex("skin", o[6] or 0)
+                for i, op in ipairs(opts) do if op.t == t and op.s == s then return i end end
                 return 1
             end
             local tw2 = math.min(w - 28, 260)
@@ -1228,8 +1294,8 @@ local function buildBoxes()
             local function step(dir)
                 if #opts == 1 then return true end
                 local op = opts[(current() - 1 + dir) % #opts + 1]
-                local skinChanged = op.s ~= (o[6] or 0)
-                o[7], o[6] = op.t, op.s
+                local skinChanged = op.s ~= savedIndex("skin", o[6] or 0)
+                o[7], o[6] = savedId("theme", op.t), savedId("skin", op.s)
                 if skinChanged then
                     for _, el in ipairs(part.els) do applyOffset(el, 0, 0, 1, o[4] ~= false) end
                     o[1], o[2], o[3] = 0, 0, 100
@@ -1336,14 +1402,12 @@ local function openEditor(source)
         if type(f) == "function" then pcall(f) end
     end
     refreshPerks()
-    S.refreshPerks = refreshPerks
     local boxRoot = make("UIElement")
     call(boxRoot, "SetAnchorsAndPosition", 0, 0, 0, 0, 0, 0, 0, 0)
     call(ed, "addElement", boxRoot)
     S.boxRoot = boxRoot
     local pickLayer
     local function setPicking(on)
-        S.picking = on
         if pickLayer then call(pickLayer, "closeTree"); pickLayer = nil end
         if not on then return end
         pickLayer = make("UIButton")
@@ -1354,15 +1418,19 @@ local function openEditor(source)
         onMouse(pickLayer, function(_, ev)
             local px, py = units(ev)
             local layer = pickLayer
-            S.picking, pickLayer = false, nil
-            local ok, err = pcall(pickAt, px, py)
+            pickLayer = nil
+            local ok, hits = pcall(pickAt, px, py)
+            local shown = ok and type(hits) == "table" and hits[1]
+            if shown and #shown > 110 then shown = "..." .. shown:sub(-107) end
+            call(S.hint, "setText", "PICK: " .. (shown or "NOTHING UNDER THE CURSOR") .. ((ok and type(hits) == "table" and #hits > 1) and ("  (+" .. (#hits - 1) .. ")") or ""))
             local w = select(2, call(ed, "Wait", 50))
             if w then w.onComplete = function() call(layer, "closeTree") end else call(layer, "closeTree") end
             return true
         end, function() end, function() end)
     end
     rect(ed, 0, 0, SW, 64, COL.fill, 0.8)
-    label(ed, "DRAG TO MOVE  -  CORNER TO RESIZE  -  ON/OFF HIDES", 32, 22, 1040, 22, 20, COL.on, 0)
+    S.hintText = "DRAG TO MOVE  -  CORNER TO RESIZE  -  ON/OFF HIDES"
+    S.hint = label(ed, S.hintText, 32, 22, 1040, 22, 20, COL.on, 0)
     local gridButton
     local addList
     local function closeAddList() if addList then call(addList, "closeTree"); addList = nil end end
@@ -1392,10 +1460,8 @@ local function openEditor(source)
             button(addList, (added and "[ADDED]  " or "[ + ]  ") .. e.label, lx, ly + 44 + (i - 1) * 44, lw, 38, function()
                 if added then
                     S.offsets[e.key] = nil
-                    printLine("removed custom widget " .. e.label)
                 else
                     S.offsets[e.key] = { 0, 0, 100, true, 0, ADDED, 0 }
-                    printLine("added custom widget " .. e.label)
                 end
                 storeSet(serialize(S.offsets))
                 openAddList(page)
@@ -1527,6 +1593,8 @@ local function attachRampageButton(list, controller, after)
         local turnOn = not chosen()
         local notify = get(rawget(_G, "Engine"), "NotifyServer")
         local ok, err = false, "Engine.NotifyServer unavailable"
+        writeDvar("vega_rampage_status", "")
+        b.vegaRampageAsked = true
         if type(notify) == "function" then ok, err = pcall(notify, "perk_choice_purchase", turnOn and 9100 or 9101) end
         if not ok then
             show("RAMPAGE INDUCER: COULD NOT SEND")
@@ -1542,6 +1610,10 @@ local function attachRampageButton(list, controller, after)
         local was = get(b, "vegaRampageState")
         local now = rampageActive()
         if was ~= now then b.vegaRampageState = now; show() end
+        if get(b, "vegaRampageAsked") and readDvar("vega_rampage_status") == "host_only" then
+            b.vegaRampageAsked = false
+            show("RAMPAGE INDUCER: HOST ONLY")
+        end
         local t = select(2, call(b, "Wait", 500))
         if t then t.onComplete = poll end
     end
@@ -1555,17 +1627,10 @@ local function attachMusicButton(list, controller, after)
     if hudMode() ~= "zm" or get(list, "vegaMusicButton") then return end
     local b, text = pauseButton(controller, "vegaMusicButton", "PEEKS F.M. MUSIC")
     call(b, "registerEventHandler", "button_action", function()
-        local queue = get(rawget(_G, "VegaEnhancements"), "queuePauseSongPicker")
-        local close = get(rawget(_G, "GLOBAL_PANEL"), "closeglobalpanelnow")
-        if type(close) ~= "function" then close = get(rawget(_G, "ACTIONS"), "leaveMenu") end
-        if type(close) == "function" and type(queue) == "function" and queue() then
-            local engine = rawget(_G, "Engine")
-            local paused, unpause = get(engine, "IsPaused"), get(engine, "Unpause")
-            local keyInput = get(rawget(_G, "PauseReason"), "KEY_INPUT")
-            if get(list, "PauseGame") and keyInput ~= nil and type(paused) == "function"
-                and type(unpause) == "function" and paused() then unpause(keyInput) end
-            close()
-        else
+        local open = get(rawget(_G, "VegaEnhancements"), "openPauseSongPicker")
+        local ok, shown = false, false
+        if type(open) == "function" then ok, shown = pcall(open) end
+        if not (ok and shown) then
             call(text, "setText", "PEEKS F.M. UNAVAILABLE")
         end
         return true
@@ -1744,9 +1809,13 @@ local function themeVtol(w)
     pcall(function() w:CreateEventTimer("vegavtoltheme", 1000, { immediate = false, callbackFunc = apply }) end)
 end
 local STREAK_HUDS = { "VtolWarshipControls", "SatGunshipBaseControls", "JupGunshipControls", "GunshipControls" }
+local STREAK_HUDS_LOW = {}
+for i, n in ipairs(STREAK_HUDS) do STREAK_HUDS_LOW[i] = n:lower() end
 local function isVtolHud(name)
-    for _, n in ipairs(STREAK_HUDS) do
-        if (type(name) == "string" and name:lower() == n:lower()) or isName(name, n) or isName(name, n:lower()) then return true end
+    local low = type(name) == "string" and name:lower()
+    for i, n in ipairs(STREAK_HUDS) do
+        local nl = STREAK_HUDS_LOW[i]
+        if (low and low == nl) or isName(name, n) or isName(name, nl) then return true end
     end
     return false
 end
@@ -1755,21 +1824,24 @@ local function hook()
     if not builder then return end
     if not S.buildHooked then
         local original = get(builder, "BuildRegisteredType")
+        if previous and original ~= nil and original == previous.buildWrapper and type(previous.buildOriginal) == "function" then original = previous.buildOriginal end
         if type(original) == "function" then
             S.buildHooked = true
             local wrapper = function(name, options, ...)
                 local w = original(name, options, ...)
-                if w ~= nil and isVtolHud(name) then pcall(themeVtol, w) end
+                if S.enabled and w ~= nil and isVtolHud(name) then pcall(themeVtol, w) end
                 if S.enabled and w ~= nil and (isName(name, "zmpausemenubuttons") or isName(name, "brpausemenubuttons") or isName(name, "mppausemenubuttons") or isName(name, "sppausemenubuttons")) then
                     local ok, err = pcall(attachButton, w, type(options) == "table" and options.controllerIndex or 0)
                 end
                 return w
             end
+            S.buildOriginal, S.buildWrapper = original, wrapper
             pcall(function() builder.BuildRegisteredType = wrapper end)
         end
     end
     if not S.menuHooked then
         local original = get(builder, "buildMenu")
+        if previous and original ~= nil and original == previous.menuWrapper and type(previous.menuOriginal) == "function" then original = previous.menuOriginal end
         if type(original) == "function" then
             S.menuHooked = true
             local wrapper = function(name, ...)
@@ -1785,7 +1857,8 @@ local function hook()
                             while rel(top, "getParent") ~= nil and guard < 30 do top, guard = rel(top, "getParent"), guard + 1 end
                             local list
                             for _, listName in ipairs({"zmpausemenubuttons", "brpausemenubuttons", "mppausemenubuttons", "sppausemenubuttons"}) do
-                                list = findById(top, listName, 0) or findById(root(), listName, 0)
+                                local r = root()
+                                list = findById(top, listName, 0) or (r ~= top and findById(r, listName, 0)) or nil
                                 if list then break end
                             end
                             if not list then
@@ -1814,6 +1887,7 @@ local function hook()
                 end
                 return menu
             end
+            S.menuOriginal, S.menuWrapper = original, wrapper
             pcall(function() builder.buildMenu = wrapper end)
         end
     end
@@ -1837,15 +1911,20 @@ local function tick()
     if (modeKey == "zm" or modeKey == "mp") and not inMenu and not S.editor then
         local ok, err = pcall(applySaved)
     end
-    if inMenu then S.zmhud, S.offsets = nil, nil end
+    if inMenu then S.zmhud, S.offsets, S.keptAtEnd = nil, nil, nil end
     if S.modeKey ~= modeKey then S.modeKey = modeKey; S.zmhud, S.offsets, S.saved = nil, nil, nil end
     local r = root()
+    if r and S.tickTimerRoot and S.tickTimerRoot ~= r then
+        call(S.tickTimerRoot, "RemoveEventTimer", "vega_hud_layout_watch")
+        S.tickTimerRoot = nil
+    end
     if r and not S.tickTimerRoot then
         if previous and previous.tickTimerRoot then
             call(previous.tickTimerRoot, "RemoveEventTimer", "vega_hud_layout_watch")
             previous.tickTimerRoot = nil
         end
-        local okTimer, timer = call(r, "CreateEventTimer", "vega_hud_layout_watch", 250, {
+        call(r, "RemoveEventTimer", "vega_hud_layout_watch")
+        local okTimer = call(r, "CreateEventTimer", "vega_hud_layout_watch", 250, {
             immediate = false,
             callbackFunc = function()
                 if not S.enabled then
@@ -1855,16 +1934,40 @@ local function tick()
                 local okTick, errTick = pcall(tick)
             end,
         })
-        if okTimer and timer then
+        if okTimer then
             S.tickTimerRoot = r
         end
     end
     if S.tickTimerRoot then return end
-    local ok, t = false, nil
-    if r then ok, t = pcall(function() return r:Wait(250) end) end
-    if ok and t then t.onComplete = tick end
+    if not r or S.tickWaitRoot == r then return end
+    local ok, t = pcall(function() return r:Wait(250) end)
+    if ok and t then
+        S.tickWaitRoot = r
+        t.onComplete = function() S.tickWaitRoot = nil; tick() end
+    end
 end
 tick()
+do
+    local frames = 0
+    local nowMs = (function()
+            local okE, f = pcall(function() return rawget(_G, "Engine").GetMilliseconds end)
+            if okE and type(f) == "function" then return function() local okT, v = pcall(f); return okT and tonumber(v) or nil end end
+            return function() return nil end
+        end)()
+    local nextAt = 0
+    local work = get(rawget(_G, "Frame"), "DoWork")
+    if work ~= nil and type(get(work, "Queue")) == "function" then
+        pcall(function() work:Queue(function()
+            if not S.enabled then return false end
+            local now = nowMs()
+            local due
+            if now then due = now >= nextAt; if due then nextAt = now + 1000 end
+            else frames = frames + 1; due = frames % 60 == 0 end
+            if due and root() ~= S.tickTimerRoot then pcall(tick) end
+            return true
+        end) end)
+    end
+end
 do
 local function vegaPauseMenuModule()
 local previous = rawget(_G, "VegaPauseMenu")
@@ -2157,9 +2260,10 @@ local function styleList(list, color)
             child.vegaCentered = true
             method(child, "SetAlignment", get(get(rawget(_G, "LUI"), "Alignment"), "Center"))
         end
+        local counts = pair ~= nil or isButton(child)
         local ok, l, t, r, b = pcall(function() return child:getLocalRect() end)
         if visible == nil then visible = method(child, "IsVisible") end
-        if ok and type(t) == "number" and type(b) == "number" and visible ~= false then total = total + (b - t) + 10 end
+        if counts and ok and type(t) == "number" and type(b) == "number" and visible ~= false then total = total + (b - t) + 10 end
         child = method(child, "getNextSibling")
     end
     return math.max(0, total - 10)
@@ -2265,7 +2369,6 @@ local function apply(st, onPause)
         styleTabs(st, color, 50)
     end
 end
-local function status(s) S.status = s end
 local function parentOf(e) return method(e, "getParent") end
 local function findBase(list)
     local e, nav, withBackground = list, nil, nil
@@ -2299,12 +2402,7 @@ local function later(ms, f, owner)
     end
     local timer = owner and method(owner, "Wait", ms)
     if timer then
-        timer.onComplete = function()
-            local okF, err = pcall(f)
-            if not okF then status("error: " .. tostring(err)) end
-        end
-    else
-        status("no timer")
+        timer.onComplete = function() pcall(f) end
     end
 end
 
@@ -2327,7 +2425,7 @@ local function run(st)
 
         if pauseInStack() then st.away = 0 else st.away = (st.away or 0) + 1 end
         if st.away > 60 then return stopPanel(st) end
-        if method(st.holder, "getParent") == nil then later(100, step, st.holder); return end
+        if method(st.holder, "getParent") == nil then later(100, step); return end
         local page = get(st.base, "activeTabWidget")
         local pageList = page and get(page, "zmpausemenubuttons")
         if pageList and not get(pageList, "vegaPauseWatched") then
@@ -2359,19 +2457,16 @@ end
 local function watch(list)
     if not pauseEnabled() or get(list, "vegaPauseWatched") then return end
     list.vegaPauseWatched = true
-    status("list found")
     local waited = 0
     local function find()
         if not S.enabled then return end
         local base, nav, inTree, fallback = findBase(list)
         waited = waited + 1
-        if waited == 1 then status("looking for panel") end
         if not base and waited < 120 then later(16, find, list); return end
         if not base and not inTree then
-            if waited < 600 then later(16, find, list) else status("list never shown") end
+            if waited < 600 then later(16, find, list) end
             return
         end
-        status(base and "applied" or "list found, panel not found")
         local holder = base or fallback or list
         local st = get(holder, "vegaPauseState")
         local fresh = type(st) ~= "table"
@@ -2383,10 +2478,9 @@ local function watch(list)
     later(16, find, list)
 end
 S.watch = function(list)
-    if not S.enabled then status("disabled") return end
+    if not S.enabled then return end
     if list == nil or frontend() then return end
-    local ok, err = pcall(watch, list)
-    if not ok then status("watch error: " .. tostring(err)) end
+    pcall(watch, list)
 end
 local function search(tries, owner)
     if not S.enabled or frontend() then return end
@@ -2402,7 +2496,7 @@ local function search(tries, owner)
         run(st)
         return
     end
-    if tries < 10 then later(200, function() search(tries + 1, owner) end, owner) else status("pause open, list not found") end
+    if tries < 10 then later(200, function() search(tries + 1, owner) end, owner) end
 end
 local function setField(t, key, value)
     return pcall(function()
@@ -2428,7 +2522,6 @@ end
 local function hook()
     local builder = rawget(_G, "MenuBuilder")
     if builder == nil then return false end
-    local done = true
     local original = get(builder, "BuildRegisteredType")
     if type(original) == "function" and not S.typeHooked then
         local wrapper = function(name, ...)
@@ -2437,13 +2530,13 @@ local function hook()
             return w
         end
         S.typeHooked = setField(builder, "BuildRegisteredType", wrapper)
+        if S.typeHooked then S.typeOriginal, S.typeWrapper = original, wrapper end
     end
     local originalMenu = get(builder, "buildMenu")
     if type(originalMenu) == "function" and not S.menuHooked then
         local wrapper = function(name, ...)
             local menu = originalMenu(name, ...)
             if S.enabled and menu ~= nil and not frontend() and (isName(name, "mppausemenu") or isName(name, "zmpausemenu")) then
-                status("pause opened")
                 later(100, function() search(0, menu) end, menu)
             elseif S.enabled and menu ~= nil and not frontend() and pauseOpen() then
                 later(100, function() styleSubMenu(menu) end, menu)
@@ -2451,12 +2544,13 @@ local function hook()
             return menu
         end
         S.menuHooked = setField(builder, "buildMenu", wrapper)
+        if S.menuHooked then S.menuOriginal, S.menuWrapper = originalMenu, wrapper end
     end
     return S.typeHooked and S.menuHooked
 end
 local function install()
     if not S.enabled then return end
-    if hook() then status("hooked") else later(1000, install) end
+    if not hook() then later(1000, install) end
 end
 install()
 end

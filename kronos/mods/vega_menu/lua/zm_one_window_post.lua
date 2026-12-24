@@ -5,18 +5,36 @@ if type(old)=="table" and old.installed then return end
 local C=rawget(G,"CLUA")
 local hash=type(C)=="table" and C.PushXHash or rawget(G,"xhash")
 if type(hash)~="function" then return end
-local A={installed=false,publishing=false}
+local A=type(old)=="table" and old or {installed=false,publishing=false}
+A.hooked=A.hooked or {}
+A.publishing=false
 rawset(G,"ONE_WINDOW_MENU",A)
 
-local SPECS={
-    {row=1000000321,source=1000000006,menu=1000000008,label="solo"},
-    {row=1000000322,source=1000000007,menu=1000000009,label="squad"},
-}
-local SPEC_OF={};for _,s in ipairs(SPECS) do SPEC_OF[s.row]=s end
-A.cards={}
-local OWNER="one_window_mod"
 local TITLE="One Window Challenge"
 local DESC="Survive the One Window Challenge in Rex Infernus."
+local CURSED_TITLE="Cursed One Window Challenge"
+local CURSED_DESC="Survive the One Window Challenge in Rex Infernus with Cursed rules."
+local SPECS={
+    {row=1000000323,source=1000000037,menu=1000000068,label="cursed_solo",asset="zm_rb_r_mod",ui_from_menu=true,title=CURSED_TITLE,desc=CURSED_DESC},
+    {row=1000000324,source=1000000036,menu=1000000069,label="cursed_squad",asset="zm_rb_r_mod",ui_from_menu=true,title=CURSED_TITLE,desc=CURSED_DESC},
+}
+local SPEC_OF={};for _,s in ipairs(SPECS) do SPEC_OF[s.row]=s end
+local function sync()
+    local R=rawget(G,"OWC_VARIANTS");if type(R)~="table" then return end
+    for _,list in pairs(R) do if type(list)=="table" then for _,s in ipairs(list) do
+        if type(s)=="table" and type(s.row)=="number" and type(s.source)=="number" and type(s.menu)=="number" and type(s.label)=="string" and type(s.map)=="string" and type(s.poi)=="string" then
+            local old=SPEC_OF[s.row]
+            if old then for i,o in ipairs(SPECS) do if o==old then SPECS[i]=s end end else SPECS[#SPECS+1]=s end
+            SPEC_OF[s.row]=s
+            if type(s.image)=="string" and type(s.title)=="string" then
+                local M=rawget(G,"BO7MenuMapImages");if type(M)~="table" then M={};rawset(G,"BO7MenuMapImages",M) end
+                M[s.title:upper()]=s.image
+            end
+        end
+    end end end
+end
+A.cards={};A.cardSpecs={}
+local OWNER="one_window_mod"
 local MAP="zm_sat_scarab"
 local POI_KEY,POI="0xdddf7dca1a52e591","one_window_challenge"
 
@@ -40,8 +58,11 @@ local function pack(...) return {n=select("#",...),...} end
 local function put(t,s,v) local _,k=slot(t,s);rawset(t,k or hash(s),v) end
 local function pair(c,p) return tostring(c)..":"..tostring(p) end
 local function hook(t,s,make)
+    local key=tostring(t)..":"..s
+    if A.hooked[key] then return end
     local f,k=slot(t,s);if type(f)~="function" then error("missing hook "..s) end
     local r=make(f);rawset(t,k,r);if rawget(t,k)~=r then error("hook rejected "..s) end
+    A.hooked[key]=true
 end
 local function mine(e) return type(e)=="table" and e.category_ref==OWNER end
 local function install()
@@ -57,8 +78,22 @@ local function install()
     local function write(p,v) if v~=nil then local d=ctor(p);local f=member(d,"SetValue");if type(f)~="function" then error("model writer unavailable") end;f(d,0,v) end end
     local function publish(base)
         if base~=BASE or A.publishing or frontend()~=true then return end
+        pcall(sync)
+        if A.counts and A.specCount==#SPECS then
+            local okS,same=pcall(function()
+                for p,c in pairs(A.counts) do if read(p..".count")~=c then return false end end
+                for _,spec in ipairs(SPECS) do
+                    local e=cat.by_id[spec.row]
+                    local source,start=cat.by_id[spec.menu],cat.by_id[spec.source]
+                    if not e or e.owc_from~=source or e.owc_start~=start then return false end
+                    if not mine(e) or not e.prefix or read(e.prefix..".ID."..e.playlist_index)~=spec.row or read(e.prefix..".name."..e.playlist_index)~=spec.title or read(e.prefix..".desc."..e.playlist_index)~=spec.desc then return false end
+                end
+                return true
+            end)
+            if okS and same then return end
+        end
         A.publishing=true
-        pcall(function()
+        local okP,errP=pcall(function()
           local by_id,by_pair=cat.by_id,cat.by_pair
           for _,spec in ipairs(SPECS) do
             local ROW,card=spec.row,CARD_REF.."_"..spec.label
@@ -71,35 +106,48 @@ local function install()
             local at
             for p=0,n-1 do if read(prefix..".ID."..p)==ROW then at=p end end
             if start.row.playMenuRef==nil or start.row.playMenuRef==card then error("source card unavailable") end
-            A.cards[card]=start.row.playMenuRef
-            local fresh=at~=nil and current~=nil and current.prefix==prefix and current.playlist_index==at and read(prefix..".name."..at)==TITLE and read(prefix..".playMenuRef."..at)==card
+            A.cards[card]=start.row.playMenuRef;A.cardSpecs[card]=spec
+            local fresh=at~=nil and current~=nil and current.owc_from==source and current.owc_start==start and current.prefix==prefix and current.playlist_index==at and read(prefix..".name."..at)==spec.title and read(prefix..".playMenuRef."..at)==card
             if not fresh then
                 local pos=at or n;local row={}
                 for _,field in ipairs(FIELDS) do row[field]=source.row[field] end
-                row.ID=ROW;row.index=pos;row.name=TITLE;row.desc=DESC;row.mapName=start.row.mapName or MAP;row.image=start.row.image or source.row.image;row.playMenuRef=card
-                local md=copy(source.metadata);put(md,"ID",ROW);put(md,"name",TITLE);put(md,"desc",DESC)
+                row.ID=ROW;row.index=pos;row.name=spec.title;row.desc=spec.desc;row.mapName=start.row.mapName or MAP;row.image=spec.image or start.row.image or source.row.image;row.playMenuRef=card
+                local md=copy(source.metadata);put(md,"ID",ROW);put(md,"name",spec.title);put(md,"desc",spec.desc)
                 for _,field in ipairs(FIELDS) do if field~="ID" then write(prefix.."."..field.."."..pos,row[field]) end end
                 write(prefix..".lumenLocalOwner."..pos,OWNER);write(prefix..".ID."..pos,ROW);if pos>=n then write(prefix..".count",pos+1) end
                 if mine(current) then local k=pair(current.category,current.playlist_index);if by_pair[k]==current then by_pair[k]=nil end end
-                local e={id=ROW,source_id=spec.source,template_id=source.template_id,category=source.category,playlist_index=pos,template_index=source.template_index,source_category=source.source_category,prefix=prefix,row=row,metadata=md,maps=start.maps or source.maps,category_ref=OWNER}
+                local e={id=ROW,source_id=spec.source,template_id=source.template_id,category=source.category,playlist_index=pos,template_index=source.template_index,source_category=source.source_category,prefix=prefix,row=row,metadata=md,maps=start.maps or source.maps,category_ref=OWNER,owc_from=source,owc_start=start}
                 by_id[ROW]=e;by_pair[pair(source.category,pos)]=e
                 if type(cat.unavailable_pairs)=="table" then cat.unavailable_pairs[pair(source.category,pos)]=nil end
             end
             end
           end
         end)
+        A.counts=nil
+        if okP then
+            pcall(function()
+                local counts,all={},true
+                for _,spec in ipairs(SPECS) do
+                    local e=cat.by_id[spec.row]
+                    if mine(e) and e.prefix then counts[e.prefix]=read(e.prefix..".count") else all=false end
+                end
+                if all then A.counts,A.specCount=counts,#SPECS end
+            end)
+        end
         A.publishing=false
     end
     A.publish=publish
-    local function record(r)
-        if type(r)~="table" or r.map~=MAP or r.asset~="sat_zm_rb" or type(r.configuration)~="table" then error("unexpected Rex record") end
+    local function record(r,spec)
+        local map=spec.map or MAP;local poi=spec.poi or POI
+        if type(r)~="table" or r.map~=map or r.asset~=spec.asset or type(r.configuration)~="table" then error("unexpected OWC record") end
         local q=copy(r);local conf={};for i,e in ipairs(r.configuration) do if type(e)=="table" and e.key==POI_KEY then error("POI already present") end;conf[i]=e end
-        conf[#conf+1]={key=POI_KEY,console_key="#x3dddf7dca1a52e591",value=POI,kind="string",consumer_default="null",required=true};q.configuration=conf;q.poi=POI;return q
+        conf[#conf+1]={key=POI_KEY,console_key="#x3dddf7dca1a52e591",value=poi,kind="string",consumer_default="null",required=true};q.configuration=conf;q.poi=poi;return q
     end
-    local function steps(req)
+    local function steps(req,map)
         if type(req.steps)~="table" then error("launcher steps unavailable") end
         local out=copy(req.steps);local found=0
-        for i,s in ipairs(req.steps) do if type(s)=="table" and s.command=="ui_mapname "..MAP then local x=copy(s);x.command=nil;x.kind="party_map";out[i]=x;found=found+1 elseif type(s)=="table" and s.kind=="party_map" then found=found+1 end end
+        map=map or MAP
+        for i,s in ipairs(req.steps) do if type(s)=="table" and s.command=="ui_mapname "..map then local x=copy(s);x.command=nil;x.kind="party_map";out[i]=x;found=found+1 elseif type(s)=="table" and s.kind=="party_map" then found=found+1 end end
         if found~=1 then error("expected one map step") end;return out
     end
 
@@ -115,6 +163,10 @@ local function install()
         set(ds,controller,id)
     end
 
+    local function drop(request)
+        if state.request~=request then return end
+        state.request=nil;state.generation=(tonumber(state.generation) or 0)+1;state.phase="idle"
+    end
     hook(playlist,"DoPlaylistId",function(original) return function(id,...)
         local spec=SPEC_OF[id]
         if not spec or not mine(cat.by_id[id]) then return original(id,...) end
@@ -122,15 +174,17 @@ local function install()
         local controller=state.scope or state.controller or 0
         local sok,swhy=pcall(select_playlist,controller,SOURCE)
         if not sok then return end
-        local before=state.request;local result=pack(original(SOURCE,...))
+        local before=state.request;local result=pack(pcall(original,SOURCE,...))
+        if not result[1] then pcall(select_playlist,controller,id);error(result[2],0) end
         local request=state.request
         if type(request)=="table" and request~=before and request.id==SOURCE then
-            local ok,r=pcall(record,request.record);local sk,s=pcall(steps,request)
-            if ok and sk then request.record=r;request.steps=s;request.one_window=true end
+            local ok,r=pcall(record,request.record,spec);local sk,s=pcall(steps,request,spec.map or MAP)
+            if ok and sk then request.record=r;request.steps=s;request.one_window=true
+            else drop(request);pcall(select_playlist,controller,id) end
         else
             pcall(select_playlist,controller,id)
         end
-        return unpack(result,1,result.n)
+        return unpack(result,2,result.n)
     end end)
 
     local function current(controller)
@@ -147,8 +201,9 @@ local function install()
             local request=state.request
             if request~=before and type(request)=="table" then
                 if request.id==spec.source and not request.one_window then
-                    local ok,r=pcall(record,request.record);local sk,s=pcall(steps,request)
-                    if ok and sk then request.record=r;request.steps=s;request.one_window=true end
+                    local ok,r=pcall(record,request.record,spec);local sk,s=pcall(steps,request,spec.map or MAP)
+                    if ok and sk then request.record=r;request.steps=s;request.one_window=true
+                    else drop(request);pcall(select_playlist,controller,spec.row) end
                 end
             else pcall(select_playlist,controller,spec.row) end
             if not result[1] then error(result[2],0) end
@@ -156,11 +211,18 @@ local function install()
         end end) end
     end
 
-    local function rb_mode(value)
+    local function first_asset(value)
+        if type(value)~="table" or type(value[1])~="table" then return end
+        return member(value[1],"gametypeAssetName")
+    end
+    local function rb_mode(value,name,fixed)
         if type(value)~="table" then return value end
         local push=type(C)=="table" and C.PushXHashAsset
-        if type(push)~="function" then return value end
-        local asset=push("sat_zm_rb");if asset==nil then return value end
+        local asset=fixed
+        if asset==nil then
+            if type(push)~="function" then return value end
+            asset=push(name or "sat_zm_rb");if asset==nil then return value end
+        end
         local result=copy(value)
         for i,row in ipairs(value) do if type(row)=="table" then result[i]=copy(row);put(result[i],"gametypeAssetName",asset) end end
         return result
@@ -172,7 +234,11 @@ local function install()
         local result=pack(pcall(original,category,index,...))
         if cat.by_pair[key]==proxy then cat.by_pair[key]=entry end
         if not result[1] then error(result[2],0) end
-        result[2]=rb_mode(result[2]);return unpack(result,2,result.n)
+        local spec=SPEC_OF[entry.id] or {}
+        local fixed
+        local menu=spec.ui_from_menu and cat.by_id[spec.menu]
+        if type(menu)=="table" then local okm,mres=pcall(original,menu.category,menu.playlist_index,...);if okm then fixed=first_asset(mres) end end
+        result[2]=rb_mode(result[2],spec.asset,fixed);return unpack(result,2,result.n)
     end end
     local function shielded_id(original,project) return function(id,...)
         local entry=cat.by_id[id]
@@ -181,7 +247,12 @@ local function install()
         local result=pack(pcall(original,id,...))
         if cat.by_id[id]==proxy then cat.by_id[id]=entry end
         if not result[1] then error(result[2],0) end
-        if project then result[2]=rb_mode(result[2]) end
+        if project then
+            local spec=SPEC_OF[entry.id] or {}
+            local fixed
+            if spec.ui_from_menu then local okm,mres=pcall(original,spec.menu,...);if okm then fixed=first_asset(mres) end end
+            result[2]=rb_mode(result[2],spec.asset,fixed)
+        end
         return unpack(result,2,result.n)
     end end
     if type((slot(playlist,"0x2d93afc74cfe7ce0")))=="function" then hook(playlist,"0x2d93afc74cfe7ce0",shielded_pair) end
@@ -195,18 +266,18 @@ local function install()
             if source_ref==nil then return original(ref,...) end
             local card=original(source_ref,...)
             if type(card)~="table" and type(card)~="userdata" then return card end
-            return setmetatable({one_window_card=true},{__index=function(_,key) return card[key] end})
+            return setmetatable({one_window_card=A.cardSpecs[ref] or SPECS[1]},{__index=function(_,key) return card[key] end})
         end end)
     end
     if type((slot(play_menu,"0x9ae1e225e2dd2df4")))=="function" then
         hook(play_menu,"0x9ae1e225e2dd2df4",function(original) return function(card,...)
-            if type(card)=="table" and rawget(card,"one_window_card")==true then return TITLE end
+            if type(card)=="table" and type(rawget(card,"one_window_card"))=="table" then return rawget(card,"one_window_card").title end
             return original(card,...)
         end end)
     end
     if type((slot(play_menu,"0x2792b7f52ad7cc62")))=="function" then
         hook(play_menu,"0x2792b7f52ad7cc62",function(original) return function(card,...)
-            if type(card)=="table" and rawget(card,"one_window_card")==true then return DESC end
+            if type(card)=="table" and type(rawget(card,"one_window_card"))=="table" then return rawget(card,"one_window_card").desc end
             return original(card,...)
         end end)
     end

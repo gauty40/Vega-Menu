@@ -6,7 +6,11 @@
 #namespace zm_rampage_toggle;
 autoexec rampage_toggle_init()
 {
-
+    if ( getdvarint( @"vega_rampage_forced", 0 ) == 1 )
+    {
+        setdvar( @"enable_rampage_inducer", getdvar( @"vega_rampage_prev", "0" ) );
+        setdvar( @"vega_rampage_forced", "0" );
+    }
     lui_game_event_aggregator::registeronluieventcallback( &rampage_toggle_on_lui_event, "perk_choice_purchase" );
 }
 function rampage_toggle_on_lui_event( channel, value )
@@ -15,22 +19,24 @@ function rampage_toggle_on_lui_event( channel, value )
     {
         return;
     }
-    if ( channel != "perk_choice_purchase" )
-    {
-        return;
-    }
     if ( value == 9100 || ( isstring( value ) && value == "9100" ) )
     {
-        level.rampage_toggle_want = 1;
+        self.rampage_toggle_req = 1;
     }
     else if ( value == 9101 || ( isstring( value ) && value == "9101" ) )
     {
-        level.rampage_toggle_want = 0;
+        self.rampage_toggle_req = 0;
     }
     else
     {
         return;
     }
+    if ( level.players.size > 1 && !self ishost() )
+    {
+        self setclientdvar( @"vega_rampage_status", "host_only" );
+        return;
+    }
+    level.rampage_toggle_want = self.rampage_toggle_req;
     setdvar( @"vega_rampage_status", "recv" + level.rampage_toggle_want );
     level thread rampage_toggle_apply();
 }
@@ -56,6 +62,11 @@ function rampage_toggle_apply()
         if ( isdefined( utility::getstruct( "round_accelerant", "targetname" ) ) )
         {
 
+            if ( getdvarint( @"vega_rampage_forced", 0 ) != 1 )
+            {
+                setdvar( @"vega_rampage_prev", getdvar( @"enable_rampage_inducer", "0" ) );
+                setdvar( @"vega_rampage_forced", "1" );
+            }
             setdvar( @"enable_rampage_inducer", 1 );
             zm_round_accelerant::init_round_accelerant();
             level.rampage_toggle_waits = 0;
