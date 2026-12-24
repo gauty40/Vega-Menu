@@ -195,7 +195,7 @@ local COLORS = {
     fill = 0x101118, frame = 0x5a5d66, frameFocus = 0xa47bff,
     buttonFrame = 0x383b41, buttonAccent = 0x4a4d55,
     glow = 0x6a2cff, bar = 0xa47bff, text = 0xd9dae0, textOn = 0xffffff,
-    seq = { 166, 188, 197, 198, 140, 224, 233, 229, 168, 5, 199, 203, 213, 217, 227, 217, 34, 64, 238 },
+    seq = { 166, 188, 197, 198, 140, 224, 233, 229, 168, 5, 199, 203, 213, 217, 228, 217, 34, 64, 238 },
 }
 local function glyphs(...)
     local out = {}
